@@ -1,0 +1,9 @@
+*
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/**
+!templates/
+!templates/**
+!scripts/
+!scripts/validate_subscriptions.py

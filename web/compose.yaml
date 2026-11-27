@@ -1,0 +1,39 @@
+services:
+  web:
+    build:
+      context: .
+      args:
+        YTDL_SUB_IMAGE: ${YTDL_SUB_IMAGE:-ghcr.io/jmbannon/ytdl-sub:ubuntu-latest}
+    init: true
+    user: "${WEB_UID:-1000}:${WEB_GID:-1000}"
+    restart: unless-stopped
+    ports:
+      - "${WEB_HOST:-127.0.0.1}:${WEB_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${WEB_WORK_DIR:?Set WEB_WORK_DIR}
+        target: /work
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WEB_SUBSCRIPTIONS:?Set WEB_SUBSCRIPTIONS}
+        target: /work/subscriptions.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WEB_CONFIG:?Set WEB_CONFIG}
+        target: /work/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WEB_HISTORY_DIR:?Set WEB_HISTORY_DIR}
+        target: /history
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WEB_MEDIA_DIR:?Set WEB_MEDIA_DIR}
+        target: /media
+        bind:
+          create_host_path: false

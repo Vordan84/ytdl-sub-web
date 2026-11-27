@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Run history{% endblock %}
+{% block content %}
+<h1>Run history</h1>
+{% if runs.is_empty() %}
+<p>No runs yet.</p>
+{% else %}
+<ul>
+{% for run in runs %}
+  <li><a href="/runs/{{ run.id }}">{{ run.started_at.format("%Y-%m-%d %H:%M:%S UTC") }}</a> · {{ run.status() }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

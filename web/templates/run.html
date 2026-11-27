@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Run details{% endblock %}
+{% block content %}
+<h1>Run details</h1>
+<p><strong>{{ run.status() }}</strong></p>
+<p><a href="/runs/{{ run.id }}">Refresh</a></p>
+<dl>
+  <dt>Started</dt><dd>{{ run.started_at.to_rfc3339() }}</dd>
+  <dt>Ended</dt><dd>{% if let Some(end) = run.ended_at %}{{ end.to_rfc3339() }}{% else %}Unavailable{% endif %}</dd>
+  {% if let Some(code) = run.exit_code %}<dt>Exit code</dt><dd>{{ code }}</dd>{% endif %}
+  {% if let Some(signal) = run.signal %}<dt>Signal</dt><dd>{{ signal }}</dd>{% endif %}
+  {% if let Some(error) = run.error %}<dt>Error</dt><dd>{{ error }}</dd>{% endif %}
+</dl>
+<h2>stdout</h2>
+<pre>{{ stdout }}</pre>
+<h2>stderr</h2>
+<pre>{{ stderr }}</pre>
+{% endblock %}

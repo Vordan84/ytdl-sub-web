@@ -1,0 +1,223 @@
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    path::{Path, PathBuf},
+    process::{ExitStatus, Stdio},
+    sync::Arc,
+};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    fs,
+    io::{AsyncReadExt, AsyncSeekExt},
+    process::Command,
+    sync::Mutex,
+};
+use uuid::Uuid;
+
+use crate::Settings;
+
+#[derive(Clone)]
+pub(crate) struct History {
+    path: PathBuf,
+    active: Arc<Mutex<()>>,
+    _lock: Arc<File>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Run {
+    pub id: Uuid,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub error: Option<String>,
+    pub interrupted: bool,
+}
+
+impl Run {
+    pub fn status(&self) -> &'static str {
+        if self.interrupted {
+            "Interrupted"
+        } else if self.ended_at.is_none() {
+            "Running"
+        } else if self.error.is_some() {
+            "Execution error"
+        } else if self.exit_code == Some(0) {
+            "Exited successfully"
+        } else {
+            "Exited unsuccessfully"
+        }
+    }
+
+    fn record_exit(&mut self, status: ExitStatus) {
+        self.exit_code = status.code();
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            self.signal = status.signal();
+        }
+    }
+}
+
+pub(crate) enum StartError {
+    Busy,
+    Storage(io::Error),
+}
+
+impl History {
+    pub async fn open(path: PathBuf) -> io::Result<Self> {
+        fs::create_dir_all(&path).await?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.join(".lock"))?;
+        lock.try_lock().map_err(io::Error::from)?;
+
+        let history = Self {
+            path,
+            active: Arc::new(Mutex::new(())),
+            _lock: Arc::new(lock),
+        };
+        for mut run in history.list().await? {
+            if run.ended_at.is_none() && !run.interrupted {
+                run.interrupted = true;
+                history.save(&run).await?;
+            }
+        }
+        Ok(history)
+    }
+
+    fn directory(&self, id: Uuid) -> PathBuf {
+        self.path.join(id.to_string())
+    }
+
+    pub async fn get(&self, id: Uuid) -> io::Result<Run> {
+        let bytes = fs::read(self.directory(id).join("run.json")).await?;
+        let run: Run = serde_json::from_slice(&bytes)?;
+        if run.id != id {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Run ID mismatch",
+            ));
+        }
+        Ok(run)
+    }
+
+    pub async fn list(&self) -> io::Result<Vec<Run>> {
+        let mut entries = fs::read_dir(&self.path).await?;
+        let mut runs = Vec::new();
+        while let Some(entry) = entries.next_entry().await? {
+            if let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| Uuid::parse_str(name).ok())
+            {
+                match self.get(id).await {
+                    Ok(run) => runs.push(run),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => eprintln!("Unable to load run {id}: {error}"),
+                }
+            }
+        }
+        runs.sort_unstable_by_key(|run| std::cmp::Reverse(run.started_at));
+        Ok(runs)
+    }
+
+    async fn save(&self, run: &Run) -> io::Result<()> {
+        let directory = self.directory(run.id);
+        let pending = directory.join("run.json.tmp");
+        fs::write(&pending, serde_json::to_vec_pretty(run)?).await?;
+        fs::rename(pending, directory.join("run.json")).await
+    }
+
+    pub async fn start(&self, settings: Settings) -> Result<Uuid, StartError> {
+        let guard = self
+            .active
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| StartError::Busy)?;
+        let id = Uuid::new_v4();
+        fs::create_dir(self.directory(id))
+            .await
+            .map_err(StartError::Storage)?;
+        let mut run = Run {
+            id,
+            started_at: Utc::now(),
+            ended_at: None,
+            exit_code: None,
+            signal: None,
+            error: None,
+            interrupted: false,
+        };
+        self.save(&run).await.map_err(StartError::Storage)?;
+
+        let history = self.clone();
+        tokio::spawn(async move {
+            match execute(&settings, &history.directory(id)).await {
+                Ok(status) => run.record_exit(status),
+                Err(error) => run.error = Some(error.to_string()),
+            }
+            run.ended_at = Some(Utc::now());
+            if let Err(error) = history.save(&run).await {
+                eprintln!("Unable to save result for run {id}: {error}");
+            }
+            drop(guard);
+        });
+        Ok(id)
+    }
+
+    pub async fn logs(&self, id: Uuid) -> io::Result<(String, String)> {
+        let directory = self.directory(id);
+        tokio::try_join!(
+            read_log(directory.join("stdout.log")),
+            read_log(directory.join("stderr.log")),
+        )
+    }
+}
+
+async fn execute(settings: &Settings, directory: &Path) -> io::Result<ExitStatus> {
+    let stdout = fs::File::create(directory.join("stdout.log"))
+        .await?
+        .into_std()
+        .await;
+    let stderr = fs::File::create(directory.join("stderr.log"))
+        .await?
+        .into_std()
+        .await;
+    let mut command = Command::new(&settings.executable);
+    command
+        .current_dir(&settings.work_dir)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .kill_on_drop(true)
+        .arg("--suppress-colors");
+    if let Some(config) = &settings.config {
+        command.arg("--config").arg(config);
+    }
+    command.arg("sub").arg(&settings.subscriptions);
+    command.spawn()?.wait().await
+}
+
+async fn read_log(path: PathBuf) -> io::Result<String> {
+    const DISPLAY_BYTES: u64 = 128 * 1024;
+
+    let mut file = match fs::File::open(path).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(error),
+    };
+    let offset = file.metadata().await?.len().saturating_sub(DISPLAY_BYTES);
+    file.seek(io::SeekFrom::Start(offset)).await?;
+    let mut bytes = Vec::new();
+    file.take(DISPLAY_BYTES).read_to_end(&mut bytes).await?;
+    let output = String::from_utf8_lossy(&bytes);
+    if offset == 0 {
+        Ok(output.into_owned())
+    } else {
+        Ok(format!("[Showing the last 128 KiB]\n{output}"))
+    }
+}

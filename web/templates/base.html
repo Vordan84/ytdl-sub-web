@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} · ytdl-sub</title>
+  <style>
+    :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
+    body { max-width: 65rem; margin: 2rem auto; padding: 0 1rem; }
+    nav { display: flex; gap: 1.25rem; padding-bottom: .8rem; border-bottom: 1px solid GrayText; }
+    pre { background: ButtonFace; padding: 1rem; overflow: auto; border-radius: .35rem; }
+    button { font: inherit; padding: .45rem .8rem; cursor: pointer; }
+    dt { font-weight: 600; }
+    dd { margin-inline-start: 0; margin-bottom: .5rem; }
+  </style>
+</head>
+<body>
+  <nav aria-label="Main">
+    <a href="/">Subscriptions</a>
+    <a href="/runs">Run history</a>
+  </nav>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>
