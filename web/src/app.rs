@@ -23,8 +23,8 @@ use crate::{
     runs::{History, Run, RunMode, StartError},
     schedules::{ActivityStatus, Clock, Schedule, ScheduleActivity, Schedules},
     subscriptions::{
-        MediaUpdatePlan, Report, Subscription, add, check_profile, delete, inspect, rename,
-        snapshot, update_media,
+        MediaUpdatePlan, Report, Subscription, add, check_profile, delete, inspect, normalize,
+        rename, snapshot, update_media,
     },
     youtube_key,
 };
@@ -68,6 +68,10 @@ pub async fn router(settings: Settings) -> io::Result<Router> {
         .route(
             "/subscriptions/delete",
             axum::routing::post(delete_subscription),
+        )
+        .route(
+            "/subscriptions/normalize",
+            axum::routing::post(normalize_subscriptions),
         )
         .route(
             "/subscriptions/rename",
@@ -492,6 +496,52 @@ async fn subscriptions(State(app): State<App>, Query(view): Query<SubscriptionVi
         current_year: Local::now().year(),
         youtube_renumbering_enabled,
     })
+}
+
+#[derive(Deserialize)]
+struct NormalizeForm {
+    token: Uuid,
+    approval: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "normalize.html")]
+struct NormalizePage {
+    token: Uuid,
+    normalization: crate::subscriptions::YamlNormalization,
+}
+
+async fn normalize_subscriptions(
+    State(app): State<App>,
+    Form(form): Form<NormalizeForm>,
+) -> Response {
+    if !app.settings.subscription_writes || form.token != app.form_token {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let _store = app.profiles.lock().await;
+    let _idle = if form.approval.is_some() {
+        let Ok(idle) = app.history.lock_idle() else {
+            return (
+                StatusCode::CONFLICT,
+                "Wait for the current run to finish before normalizing.",
+            )
+                .into_response();
+        };
+        Some(idle)
+    } else {
+        None
+    };
+    match normalize(&app.settings, form.approval.as_deref()).await {
+        Ok(_) if form.approval.is_some() => {
+            app.catalog.invalidate();
+            Redirect::to("/").into_response()
+        }
+        Ok(normalization) => page(NormalizePage {
+            token: app.form_token,
+            normalization,
+        }),
+        Err(error) => (StatusCode::UNPROCESSABLE_ENTITY, error).into_response(),
+    }
 }
 
 #[derive(Deserialize)]

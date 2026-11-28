@@ -1,7 +1,11 @@
 pub mod app;
 mod artwork;
 mod catalog;
+mod episode_numbers;
+mod media_files;
+mod media_workflow;
 mod profiles;
+mod publications;
 mod runs;
 mod schedules;
 mod subscriptions;

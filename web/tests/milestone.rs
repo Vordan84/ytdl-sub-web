@@ -343,16 +343,35 @@ async fn subscription_artwork_serves_images_within_their_output_directory() {
     std::fs::write(&settings.subscriptions, "{}\n").unwrap();
     let outside = dir.path().join("outside.jpg");
     std::fs::write(&outside, jpeg).unwrap();
-    let entries: Vec<_> = [("Channel", image), ("Outside", outside)]
-        .into_iter()
-        .map(|(name, path)| {
+    let channel_folder = "Channel [UCaaaaaaaaaaaaaaaaaaaaaa]";
+    std::fs::create_dir(output.join(channel_folder)).unwrap();
+    std::fs::write(output.join(channel_folder).join("poster.jpg"), jpeg).unwrap();
+    let entries: Vec<_> = [
+        (
+            "Direct",
+            serde_json::json!({"template": "poster.jpg", "files": []}),
+        ),
+        (
+            "Channel",
             serde_json::json!({
-                "name": name, "category": "News", "sources": [], "output_directory": output,
-                "archive_entries": 1, "input_options": "", "output_options": "",
-                "artwork": {"directory": output, "path": path}
-            })
+                "template": "{ channel } [{ channel_id }]/poster.jpg",
+                "files": [[format!("{channel_folder}/video.mp4")]],
+            }),
+        ),
+        (
+            "Outside",
+            serde_json::json!({"template": "../outside.jpg", "files": []}),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, poster)| {
+        serde_json::json!({
+            "name": name, "category": "News", "sources": ["https://www.youtube.com/@example"],
+            "output_directory": "media", "archive_entries": 1, "input_options": "",
+            "output_options": "", "poster": poster,
         })
-        .collect();
+    })
+    .collect();
     std::fs::write(
         dir.path().join("catalog.json"),
         serde_json::to_vec(&serde_json::json!({"entries": entries, "global_settings": []}))
@@ -375,7 +394,118 @@ async fn subscription_artwork_serves_images_within_their_output_directory() {
         to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
         jpeg
     );
+    assert_eq!(get(&app, &urls[1]).await.status(), StatusCode::OK);
+    std::fs::remove_file(&image).unwrap();
+    std::os::unix::fs::symlink(&outside, &image).unwrap();
     assert_eq!(get(&app, &urls[1]).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn subscription_edit_rejects_a_file_changed_during_validation() {
+    let dir = TempDir::new().unwrap();
+    let mut settings = settings(dir.path());
+    settings.subscription_writes = true;
+    let source = settings.subscriptions.clone();
+    std::fs::write(&source, "Example: https://example.invalid/feed\n").unwrap();
+    script(
+        &settings.python,
+        r#"
+        case "$4" in
+          --delete-subscription)
+            cat >/dev/null
+            printf '%s\n' '{"name":"Example","candidates":[{"start":0,"end":38,"text":"{}\n","fingerprint":"fixture"}]}'
+            ;;
+          --validate-edit)
+            cat >/dev/null
+            test "$(cat "$3")" = '{}' || exit 3
+            printf '%s\n' '# External edit' >>subscriptions.yaml
+            ;;
+          *) printf '%s\n' '{"entries":[],"global_settings":[]}' ;;
+        esac
+        "#,
+    );
+    let app = app::router(settings).await.unwrap();
+    let csrf = token(&app).await;
+    let response = submit_fields(
+        &app,
+        "/subscriptions/delete",
+        &[("token", &csrf), ("subscription", "Example")],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body(response)
+            .await
+            .contains("The subscription file changed.")
+    );
+    assert_eq!(
+        std::fs::read_to_string(source).unwrap(),
+        "Example: https://example.invalid/feed\n# External edit\n"
+    );
+    assert!(std::fs::read_dir(dir.path()).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".subscriptions-")
+    }));
+}
+
+#[tokio::test]
+#[ignore = "requires the installed ytdl-sub Python package"]
+async fn yaml_normalization_requires_approval_and_keeps_effective_subscriptions() {
+    let directory = TempDir::new().unwrap();
+    let mut settings = settings(directory.path());
+    settings.subscription_writes = true;
+    settings.python = std::env::var_os("YTDL_WEB_PYTHON")
+        .unwrap_or_else(|| "python3".into())
+        .into();
+    let fixture =
+        include_str!("../fixtures/dev/subscriptions.yaml").replace("/channels", "channels");
+    let original = format!("# Existing comment\n{fixture}");
+    let source = settings.subscriptions.clone();
+    std::fs::write(&source, &original).unwrap();
+    let app = app::router(settings).await.unwrap();
+    let csrf = token(&app).await;
+    let uri = "/subscriptions/normalize";
+    let preview = body(submit_fields(&app, uri, &[("token", &csrf)]).await).await;
+    assert!(preview.contains("# Managed by ytdl-sub Web."), "{preview}");
+    assert!(!preview.contains("# Existing comment"));
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+    let approval = preview
+        .split_once("name=\"approval\" value=\"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+
+    let edited = format!("# New comment\n{original}");
+    std::fs::write(&source, &edited).unwrap();
+    let response = submit_fields(&app, uri, &[("token", &csrf), ("approval", approval)]).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), edited);
+
+    let preview = body(submit_fields(&app, uri, &[("token", &csrf)]).await).await;
+    let approval = preview
+        .split_once("name=\"approval\" value=\"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    let response = submit_fields(&app, uri, &[("token", &csrf), ("approval", approval)]).await;
+    let status = response.status();
+    assert_eq!(status, StatusCode::SEE_OTHER, "{}", body(response).await);
+    let normalized = std::fs::read_to_string(&source).unwrap();
+    assert!(normalized.contains("subscription_indent_1: Documentaries"));
+    assert!(normalized.contains("Archive Field Notes:"));
+    assert!(!normalized.contains("# Existing comment"));
+    let preview = body(submit_fields(&app, uri, &[("token", &csrf)]).await).await;
+    assert!(
+        preview.contains("The file already uses this format."),
+        "{preview}"
+    );
 }
 
 #[tokio::test]
@@ -925,9 +1055,9 @@ async fn settings_saves_and_removes_a_youtube_key_without_rendering_it() {
         cat >/dev/null
         case "$4" in
           --snapshot) echo '{}' ;;
-          --youtube-tv-export)
-            [ "$YTDL_WEB_YOUTUBE_API_KEY" = 'local-test-key_123' ] || exit 3
-            echo '{"library":"media","archive":"archive.json","files":[],"metadata":[],"issues":[],"approval":"fake-approval","publication_order":true,"visible_uploads":1}'
+          --media-targets)
+            [ -z "$YTDL_WEB_YOUTUBE_API_KEY" ] || exit 3
+            echo '[]'
             ;;
           *) echo '{"entries":[],"global_settings":[]}' ;;
         esac
@@ -973,12 +1103,9 @@ async fn settings_saves_and_removes_a_youtube_key_without_rendering_it() {
     )
     .await;
     let location = preview.headers()[header::LOCATION].to_str().unwrap();
-    let preview = wait_for(&app, location, "ranked by publication time").await;
+    let preview = wait_for(&app, location, "no supported YouTube TV layout").await;
     assert!(!preview.contains(key));
-    assert!(preview.contains("No archived episode numbers would change."));
     assert!(!preview.contains("Apply episode renumbering"));
-    assert!(!preview.contains("confirm_renumbering"));
-    assert!(!preview.contains("Watched status and playback progress can be lost"));
 
     let response = submit_fields(
         &app,
@@ -994,7 +1121,7 @@ async fn settings_saves_and_removes_a_youtube_key_without_rendering_it() {
 }
 
 #[tokio::test]
-async fn renumbering_preview_runs_in_background_and_reports_changes() {
+async fn renumbering_preview_runs_in_background_and_signals_completion() {
     let dir = TempDir::new().unwrap();
     let settings = settings(dir.path());
     std::fs::write(&settings.subscriptions, "{}\n").unwrap();
@@ -1004,9 +1131,9 @@ async fn renumbering_preview_runs_in_background_and_reports_changes() {
         cat >/dev/null
         if [ "$4" = "--snapshot" ]; then
             echo '{}'
-        elif [ "$4" = "--youtube-tv-export" ]; then
+        elif [ "$4" = "--media-targets" ]; then
             while [ ! -f preview-ready ]; do sleep 0.05; done
-            echo '{"library":"media","archive":"archive.json","files":[],"metadata":[],"issues":[],"approval":"fake-approval","visible_uploads":3,"renumbering":[{"title":"Example episode","before":"1","after":3}]}'
+            echo '[]'
         else
             echo '{"entries":[],"global_settings":[]}'
         fi
@@ -1049,9 +1176,8 @@ async fn renumbering_preview_runs_in_background_and_reports_changes() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let html = wait_for(&app, path, "Apply episode renumbering").await;
-    assert!(html.contains("Example episode · 1 → 3"));
-    assert!(html.contains("Watched status and playback progress can be lost"));
+    let html = wait_for(&app, path, "no supported YouTube TV layout").await;
+    assert!(!html.contains("class=\"renumber-spinner\""));
 }
 
 #[tokio::test]

@@ -19,7 +19,9 @@ use uuid::Uuid;
 use crate::{
     Settings,
     catalog::CatalogCache,
-    subscriptions::{write_exporter, youtube_tv_command},
+    media_workflow::Workflow,
+    subscriptions::{media_targets, subscription_shorts},
+    youtube_key,
 };
 
 #[derive(Clone)]
@@ -319,20 +321,39 @@ async fn youtube_tv_export(
     run: &Run,
     phase: &str,
 ) -> io::Result<()> {
-    let stdout = OpenOptions::new()
-        .append(true)
-        .open(directory.join("stdout.log"))?;
-    let stderr = OpenOptions::new()
+    use std::io::Write;
+
+    let mut stderr = OpenOptions::new()
         .append(true)
         .open(directory.join("stderr.log"))?;
-    let mut command = youtube_tv_command(settings, subscriptions, phase).await?;
-    command.stdout(stdout).stderr(stderr);
-    if let Some(filter) = &run.name_filter {
-        command.arg(format!("--export-name-filter={filter}"));
+    let result = async {
+        let targets = media_targets(settings, subscriptions, run.name_filter.as_deref()).await?;
+        let key = youtube_key::load(&settings.history_dir)
+            .await?
+            .map(|key| key.value)
+            .filter(|key| !key.is_empty());
+        let settings = settings.clone();
+        let subscriptions = subscriptions.to_owned();
+        let before = phase == "before";
+        let mut stdout = OpenOptions::new()
+            .append(true)
+            .open(directory.join("stdout.log"))?;
+        tokio::task::spawn_blocking(move || {
+            let shorts = |name: &str, owners: &std::collections::BTreeSet<String>| {
+                subscription_shorts(&settings, &subscriptions, name, owners)
+            };
+            let workflow = Workflow::new(&settings.history_dir, key.as_deref(), &shorts);
+            if before {
+                workflow.before(&targets)
+            } else {
+                workflow.after(&targets, &mut stdout)
+            }
+        })
+        .await?
     }
-    let mut child = command.spawn()?;
-    write_exporter(&mut child).await?;
-    if !child.wait().await?.success() {
+    .await;
+    if let Err(error) = result {
+        writeln!(stderr, "YouTube TV export failed: {error}")?;
         return Err(io::Error::other(format!(
             "YouTube TV export failed ({phase} downloads). See the run console."
         )));

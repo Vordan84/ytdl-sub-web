@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Normalize subscriptions{% endblock %}
+{% block content %}
+<h1>Normalize subscriptions</h1>
+{% if normalization.changed %}
+<p>The preview uses one top-level entry per subscription with explicit presets and category overrides. Applying it replaces existing comments and grouping with the managed format below.</p>
+{% else %}
+<p>The file already uses this format.</p>
+{% endif %}
+<pre><code>{{ normalization.yaml }}</code></pre>
+{% if normalization.changed %}
+<form method="post" action="/subscriptions/normalize">
+  <input type="hidden" name="token" value="{{ token }}">
+  <input type="hidden" name="approval" value="{{ normalization.approval }}">
+  <button type="submit">Replace subscription YAML</button>
+</form>
+{% endif %}
+<p><a href="/">Back to subscriptions</a></p>
+{% endblock %}

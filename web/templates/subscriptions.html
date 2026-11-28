@@ -12,6 +12,12 @@
 <details>
   <summary>Raw YAML</summary>
   <pre><code>{{ raw }}</code></pre>
+  {% if subscription_writes && status == "Valid" %}
+  <form method="post" action="/subscriptions/normalize">
+    <input type="hidden" name="token" value="{{ token }}">
+    <button type="submit">Preview normalized YAML</button>
+  </form>
+  {% endif %}
 </details>
 {% if !detail.is_empty() %}
 <pre>{{ detail }}</pre>

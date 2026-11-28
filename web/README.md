@@ -8,6 +8,8 @@ Use the filter control above the list to narrow the loaded subscriptions by cate
 
 When subscription editing is enabled, use the **Add** section to save a YouTube channel or playlist to the configured YAML. Enter a custom name or leave it blank to use the channel handle, channel ID, or playlist ID. The writer looks for a group in the chosen category that already supplies the selected settings and adds a single URL line when it finds one. If the closest group needs per-subscription overrides, it writes those under that group. The writer can use a top-level entry for categories without an editable group. A profile that needs to replace an inherited YAML list can be rejected because ytdl-sub merges lists additively.
 
+With subscription editing enabled, open **Raw YAML → Preview normalized YAML** to convert a mixed file to a consistent format. Each subscription becomes a top-level entry with explicit presets and a category override. The preview preserves global settings, effective subscription definitions, and run order. It replaces existing YAML comments and grouping with brief generated comments only after you select **Replace subscription YAML**. Editing the source or configuration after preview requires a fresh preview.
+
 The list shows categories and their subscriptions in A–Z order. Each row can start an exact single-subscription run with the current run mode. With editing enabled, its delete button removes the subscription definition from the YAML after confirmation. Its media and download archive stay on disk.
 
 Use **Rename** in the subscription editor to carry its profile assignments forward and retain the existing archive filename. The frontend checks the resolved source and output paths before saving. If a preset uses the name in an output path, the rename is blocked.
@@ -29,6 +31,12 @@ Schedules use the server's time zone. Compose defaults to UTC. For example, use 
 Run history lives in its own directory. Each run stores UTC timestamps, the exit code or terminating signal, and separate stdout and stderr files. The console updates every two seconds while a run is active and shows up to the final 128 KiB of each stream. Completed runs persist across restarts. A run that was still active at shutdown is marked interrupted when the server starts again. The server accepts one active run per history directory. History files accumulate until the operator removes them.
 
 The frontend has no login and displays configuration and log contents. Keep it on loopback or put it behind an authenticated reverse proxy before granting other hosts access.
+
+## Rust and Python boundary
+
+Rust handles HTTP, scheduling, run history, subscription edits, and SQLite. For edits, Python uses PyYAML and ytdl-sub to return source ranges and configuration-aware replacement fragments. Rust selects a candidate, applies it to the source, asks the installed ytdl-sub loader to validate the result, and saves it atomically. Normalization uses the same validation path.
+
+Rust runs the media preview, approval, archive update, and recovery workflow. It fetches YouTube publication dates, manages the episode and publication databases, and generates NFOs. Python resolves media settings and calls yt-dlp with the subscription’s downloader settings when Rust needs to check the Shorts tab. The ytdl-sub CLI still handles downloads.
 
 ## Local development
 

@@ -1,17 +1,119 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Component, Path, PathBuf},
+};
 
 use axum::{
-    http::{StatusCode, header},
+    http::{StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use tokio::{fs, io::AsyncReadExt};
 use uuid::Uuid;
 
-#[derive(Clone, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct Artwork {
     directory: PathBuf,
     path: PathBuf,
+}
+
+#[derive(Clone, Deserialize)]
+pub(crate) struct Poster {
+    template: PathBuf,
+    files: Vec<Vec<PathBuf>>,
+}
+
+fn safe_relative(path: &Path) -> bool {
+    path.components()
+        .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+}
+
+impl Poster {
+    pub fn find(
+        &self,
+        work_dir: &Path,
+        output: &str,
+        name: &str,
+        sources: &[String],
+    ) -> Option<Artwork> {
+        if !sources.iter().any(|source| {
+            source
+                .parse::<Uri>()
+                .ok()
+                .and_then(|uri| uri.host().map(str::to_ascii_lowercase))
+                .is_some_and(|host| {
+                    matches!(
+                        host.as_str(),
+                        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "youtu.be"
+                    )
+                })
+        }) || !safe_relative(&self.template)
+        {
+            return None;
+        }
+        let filename = self.template.file_name()?.to_str()?;
+        if filename.contains('{') {
+            return None;
+        }
+        let directory = work_dir.join(output).canonicalize().ok()?;
+        let existing = |relative: &Path| {
+            let path = directory.join(relative).canonicalize().ok()?;
+            (path.starts_with(&directory) && path.is_file()).then(|| Artwork {
+                directory: directory.clone(),
+                path,
+            })
+        };
+        if !self.template.to_string_lossy().contains('{') {
+            return existing(&self.template);
+        }
+
+        let depth = self.template.components().count() - 1;
+        let mut seen = BTreeSet::new();
+        for file in self
+            .files
+            .iter()
+            .flatten()
+            .filter(|file| safe_relative(file))
+        {
+            let mut parts = file.components();
+            let parent: PathBuf = parts.by_ref().take(depth).collect();
+            if parts.next().is_some()
+                && seen.insert(parent.clone())
+                && let Some(artwork) = existing(&parent.join(filename))
+            {
+                return Some(artwork);
+            }
+        }
+
+        // Retention can empty the archive while leaving the saved channel poster.
+        let template_dir = self.template.parent()?.to_str()?;
+        let (channel, channel_id) = template_dir.split_once("} [{")?;
+        if depth != 1
+            || channel.strip_prefix('{')?.trim() != "channel"
+            || channel_id.strip_suffix("}]")?.trim() != "channel_id"
+        {
+            return None;
+        }
+        let mut matches = std::fs::read_dir(&directory)
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let folder = entry.file_name();
+                let (title, id) = folder.to_str()?.strip_suffix(']')?.rsplit_once(" [")?;
+                if title.to_lowercase() != name.to_lowercase()
+                    || id.len() != 24
+                    || !id.starts_with("UC")
+                    || !id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+                {
+                    return None;
+                }
+                existing(&Path::new(&folder).join(filename))
+            });
+        let artwork = matches.next()?;
+        matches.next().is_none().then_some(artwork)
+    }
 }
 
 impl Artwork {
