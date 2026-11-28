@@ -2,18 +2,18 @@ use std::io;
 
 use askama::Template;
 use axum::{
-    Form, Router,
+    Form, Json, Router,
     extract::{Path, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     Settings,
-    runs::{History, Run, StartError},
+    runs::{History, Run, RunMode, StartError},
     subscriptions::{Report, inspect},
 };
 
@@ -30,6 +30,7 @@ pub async fn router(settings: Settings) -> io::Result<Router> {
         .route("/", get(subscriptions))
         .route("/runs", get(runs).post(start))
         .route("/runs/{id}", get(run))
+        .route("/runs/{id}/console", get(console))
         .with_state(App {
             settings,
             history,
@@ -51,7 +52,7 @@ struct RunsPage {
     runs: Vec<Run>,
 }
 
-#[derive(Template)]
+#[derive(Serialize, Template)]
 #[template(path = "run.html")]
 struct RunPage {
     run: Run,
@@ -91,19 +92,35 @@ async fn runs(State(app): State<App>) -> Response {
 }
 
 async fn run(State(app): State<App>, Path(id): Path<Uuid>) -> Response {
-    let run = match app.history.get(id).await {
-        Ok(run) => run,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return (StatusCode::NOT_FOUND, "Run not found.").into_response();
-        }
-        Err(error) => return internal_error(error),
-    };
-    match app.history.logs(id).await {
-        Ok((stdout, stderr)) => page(RunPage {
+    run_response(&app.history, id, page).await
+}
+
+async fn console(State(app): State<App>, Path(id): Path<Uuid>) -> Response {
+    run_response(&app.history, id, |snapshot| {
+        ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response()
+    })
+    .await
+}
+
+async fn run_response(
+    history: &History,
+    id: Uuid,
+    render: impl FnOnce(RunPage) -> Response,
+) -> Response {
+    let snapshot = async {
+        let run = history.get(id).await?;
+        let (stdout, stderr) = history.logs(id).await?;
+        Ok::<_, io::Error>(RunPage {
             run,
             stdout,
             stderr,
-        }),
+        })
+    };
+    match snapshot.await {
+        Ok(snapshot) => render(snapshot),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            (StatusCode::NOT_FOUND, "Run not found.").into_response()
+        }
         Err(error) => internal_error(error),
     }
 }
@@ -111,6 +128,8 @@ async fn run(State(app): State<App>, Path(id): Path<Uuid>) -> Response {
 #[derive(Deserialize)]
 struct RunForm {
     token: Uuid,
+    mode: RunMode,
+    name_filter: Option<String>,
 }
 
 async fn start(State(app): State<App>, Form(form): Form<RunForm>) -> Response {
@@ -122,7 +141,17 @@ async fn start(State(app): State<App>, Form(form): Form<RunForm>) -> Response {
             .into_response();
     }
 
-    match app.history.start(app.settings).await {
+    let name_filter = form
+        .name_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    match app
+        .history
+        .start(app.settings, form.mode, name_filter)
+        .await
+    {
         Ok(id) => Redirect::to(&format!("/runs/{id}")).into_response(),
         Err(StartError::Busy) => (
             StatusCode::CONFLICT,

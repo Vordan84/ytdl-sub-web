@@ -28,6 +28,10 @@ pub(crate) struct History {
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Run {
     pub id: Uuid,
+    #[serde(default)]
+    pub mode: RunMode,
+    #[serde(default)]
+    pub name_filter: Option<String>,
     pub started_at: DateTime<Utc>,
     pub ended_at: Option<DateTime<Utc>>,
     pub exit_code: Option<i32>,
@@ -36,7 +40,28 @@ pub(crate) struct Run {
     pub interrupted: bool,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RunMode {
+    #[default]
+    Download,
+    DryRun,
+}
+
+impl RunMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Download => "Download",
+            Self::DryRun => "Dry run",
+        }
+    }
+}
+
 impl Run {
+    pub fn is_running(&self) -> bool {
+        self.ended_at.is_none() && !self.interrupted
+    }
+
     pub fn status(&self) -> &'static str {
         if self.interrupted {
             "Interrupted"
@@ -133,7 +158,12 @@ impl History {
         fs::rename(pending, directory.join("run.json")).await
     }
 
-    pub async fn start(&self, settings: Settings) -> Result<Uuid, StartError> {
+    pub async fn start(
+        &self,
+        settings: Settings,
+        mode: RunMode,
+        name_filter: Option<String>,
+    ) -> Result<Uuid, StartError> {
         let guard = self
             .active
             .clone()
@@ -145,6 +175,8 @@ impl History {
             .map_err(StartError::Storage)?;
         let mut run = Run {
             id,
+            mode,
+            name_filter,
             started_at: Utc::now(),
             ended_at: None,
             exit_code: None,
@@ -156,7 +188,7 @@ impl History {
 
         let history = self.clone();
         tokio::spawn(async move {
-            match execute(&settings, &history.directory(id)).await {
+            match execute(&settings, &history.directory(id), &run).await {
                 Ok(status) => run.record_exit(status),
                 Err(error) => run.error = Some(error.to_string()),
             }
@@ -178,7 +210,7 @@ impl History {
     }
 }
 
-async fn execute(settings: &Settings, directory: &Path) -> io::Result<ExitStatus> {
+async fn execute(settings: &Settings, directory: &Path, run: &Run) -> io::Result<ExitStatus> {
     let stdout = fs::File::create(directory.join("stdout.log"))
         .await?
         .into_std()
@@ -190,6 +222,7 @@ async fn execute(settings: &Settings, directory: &Path) -> io::Result<ExitStatus
     let mut command = Command::new(&settings.executable);
     command
         .current_dir(&settings.work_dir)
+        .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
@@ -198,7 +231,13 @@ async fn execute(settings: &Settings, directory: &Path) -> io::Result<ExitStatus
     if let Some(config) = &settings.config {
         command.arg("--config").arg(config);
     }
+    if matches!(run.mode, RunMode::DryRun) {
+        command.arg("--dry-run");
+    }
     command.arg("sub").arg(&settings.subscriptions);
+    if let Some(filter) = &run.name_filter {
+        command.arg(format!("--match={filter}"));
+    }
     command.spawn()?.wait().await
 }
 

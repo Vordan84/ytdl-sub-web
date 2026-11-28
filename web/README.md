@@ -2,7 +2,9 @@
 
 A self-hosted Axum frontend for reading an existing subscriptions file, checking it with ytdl-sub, and starting a manual run. The subscriptions page shows the raw YAML and the first diagnostic from the installed ytdl-sub version. Each run uses the existing CLI and can download, update, or delete media according to the configured subscriptions.
 
-Run history lives in its own directory. Each run stores UTC timestamps, the exit code or terminating signal, and separate stdout and stderr files. The browser shows up to the final 128 KiB of each stream. Completed runs persist across restarts. A run that was still active at shutdown is marked interrupted when the server starts again. The server accepts one active run per history directory. History files accumulate until the operator removes them.
+The run form defaults to **Dry run**. It can contact sources and use cookies to fetch metadata, while skipping media downloads. To narrow a run, enter a case-sensitive substring of a subscription name. An empty filter runs every subscription. Run history records the selected mode and filter.
+
+Run history lives in its own directory. Each run stores UTC timestamps, the exit code or terminating signal, and separate stdout and stderr files. The console updates every two seconds while a run is active and shows up to the final 128 KiB of each stream. Completed runs persist across restarts. A run that was still active at shutdown is marked interrupted when the server starts again. The server accepts one active run per history directory. History files accumulate until the operator removes them.
 
 The frontend has no login and displays configuration and log contents. Keep it on loopback or put it behind an authenticated reverse proxy before granting other hosts access.
 
@@ -30,7 +32,7 @@ YTDL_WEB_EXECUTABLE="$PWD/web/.venv/bin/ytdl-sub" \
   cargo run --locked --manifest-path web/Cargo.toml
 ```
 
-Open <http://127.0.0.1:8080>. The page should show the raw file and a YAML error. Select **Run ytdl-sub**, refresh the detail page, and check for a nonzero exit code and captured output. Stop and restart the server with the same command, then check **Run history** for the saved result.
+Open <http://127.0.0.1:8080>. The page should show the raw file and a YAML error. Keep **Dry run** selected and choose **Start run**, refresh the detail page, and check for a nonzero exit code and captured output. Stop and restart the server with the same command, then check **Run history** for the saved result.
 
 | Variable | Default |
 | --- | --- |
@@ -71,7 +73,7 @@ page="$(curl -fsS --retry 20 --retry-connrefused --retry-delay 1 "$base/")"
 printf '%s\n' "$page" | grep -F 'YAML parse or document error'
 token="$(printf '%s\n' "$page" | sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p')"
 test -n "$token"
-location="$(curl -fsS -o /dev/null -w '%{redirect_url}' --data-urlencode "token=$token" "$base/runs")"
+location="$(curl -fsS -o /dev/null -w '%{redirect_url}' --data-urlencode "token=$token" --data-urlencode "mode=dry_run" "$base/runs")"
 test -n "$location"
 for attempt in $(seq 1 20); do
   detail="$(curl -fsS "$location")"

@@ -9,7 +9,17 @@
 {% endif %}
 <form method="post" action="/runs">
   <input type="hidden" name="token" value="{{ token }}">
-  <button type="submit">Run ytdl-sub</button>
+  <p><label for="mode">Mode</label>
+    <select id="mode" name="mode">
+      <option value="dry_run">Dry run</option>
+      <option value="download">Download</option>
+    </select>
+  </p>
+  <p><label for="name_filter">Subscription name contains (optional)</label>
+    <input id="name_filter" name="name_filter" type="text">
+  </p>
+  <p>A dry run can contact sources and use cookies to fetch metadata. It skips media downloads.</p>
+  <button type="submit">Start run</button>
 </form>
 <h2>Raw YAML</h2>
 <pre><code>{{ report.raw }}</code></pre>

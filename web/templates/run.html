@@ -3,16 +3,52 @@
 {% block content %}
 <h1>Run details</h1>
 <p><strong>{{ run.status() }}</strong></p>
-<p><a href="/runs/{{ run.id }}">Refresh</a></p>
 <dl>
+  <dt>Mode</dt><dd>{{ run.mode.label() }}</dd>
+  {% if let Some(filter) = run.name_filter %}<dt>Name filter</dt><dd>{{ filter }}</dd>{% endif %}
   <dt>Started</dt><dd>{{ run.started_at.to_rfc3339() }}</dd>
   <dt>Ended</dt><dd>{% if let Some(end) = run.ended_at %}{{ end.to_rfc3339() }}{% else %}Unavailable{% endif %}</dd>
   {% if let Some(code) = run.exit_code %}<dt>Exit code</dt><dd>{{ code }}</dd>{% endif %}
   {% if let Some(signal) = run.signal %}<dt>Signal</dt><dd>{{ signal }}</dd>{% endif %}
   {% if let Some(error) = run.error %}<dt>Error</dt><dd>{{ error }}</dd>{% endif %}
 </dl>
-<h2>stdout</h2>
-<pre>{{ stdout }}</pre>
-<h2>stderr</h2>
-<pre>{{ stderr }}</pre>
+<h2>Console output</h2>
+{% if run.is_running() %}
+<p id="console-status" role="status">Updating every two seconds</p>
+<label><input id="follow-console" type="checkbox" checked> Follow output</label>
+{% endif %}
+<h3 id="stdout-label">stdout</h3>
+<pre id="stdout" aria-labelledby="stdout-label" tabindex="0" style="max-height: 24rem">{{ stdout }}</pre>
+<h3 id="stderr-label">stderr</h3>
+<pre id="stderr" aria-labelledby="stderr-label" tabindex="0" style="max-height: 24rem">{{ stderr }}</pre>
+{% if run.is_running() %}
+<script>
+  const consoleStatus = document.getElementById("console-status");
+  const follow = document.getElementById("follow-console");
+  const streams = ["stdout", "stderr"];
+
+  async function updateConsole() {
+    try {
+      const response = await fetch("/runs/{{ run.id }}/console");
+      if (!response.ok) throw new Error("Console unavailable");
+      const snapshot = await response.json();
+      if (snapshot.run.ended_at || snapshot.run.interrupted) {
+        window.location.reload();
+        return;
+      }
+      for (const stream of streams) {
+        const output = document.getElementById(stream);
+        if (output.textContent !== snapshot[stream]) output.textContent = snapshot[stream];
+        if (follow.checked) output.scrollTop = output.scrollHeight;
+      }
+      consoleStatus.textContent = "Updating every two seconds";
+    } catch {
+      consoleStatus.textContent = "Console disconnected. Retrying…";
+    }
+    setTimeout(updateConsole, 2000);
+  }
+
+  updateConsole();
+</script>
+{% endif %}
 {% endblock %}

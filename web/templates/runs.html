@@ -7,7 +7,7 @@
 {% else %}
 <ul>
 {% for run in runs %}
-  <li><a href="/runs/{{ run.id }}">{{ run.started_at.format("%Y-%m-%d %H:%M:%S UTC") }}</a> · {{ run.status() }}</li>
+  <li><a href="/runs/{{ run.id }}">{{ run.started_at.format("%Y-%m-%d %H:%M:%S UTC") }}</a> · {{ run.mode.label() }} · {{ run.status() }}</li>
 {% endfor %}
 </ul>
 {% endif %}

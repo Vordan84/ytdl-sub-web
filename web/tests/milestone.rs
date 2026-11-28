@@ -47,11 +47,15 @@ async fn body(response: Response) -> String {
 }
 
 async fn submit(app: &Router, token: &str) -> Response {
+    submit_run(app, token, "mode=download").await
+}
+
+async fn submit_run(app: &Router, token: &str, options: &str) -> Response {
     app.clone()
         .oneshot(
             Request::post("/runs")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(format!("token={token}")))
+                .body(Body::from(format!("token={token}&{options}")))
                 .unwrap(),
         )
         .await
@@ -112,6 +116,8 @@ async fn runs_capture_output_status_and_survive_restart() {
     script(
         &settings.executable,
         r#"
+        echo 'live stdout'
+        echo 'live stderr' >&2
         while [ ! -f release-run ]; do sleep 0.05; done
         printf 'argument: %s\n' "$@"
         echo 'separate stderr' >&2
@@ -125,20 +131,29 @@ async fn runs_capture_output_status_and_survive_restart() {
         submit(&app, &Uuid::nil().to_string()).await.status(),
         StatusCode::FORBIDDEN
     );
-    let response = submit(&app, &token).await;
+    let response = submit_run(&app, &token, "mode=dry_run&name_filter=+--two+words+").await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let path = response.headers()[header::LOCATION]
         .to_str()
         .unwrap()
         .to_owned();
     assert_eq!(submit(&app, &token).await.status(), StatusCode::CONFLICT);
+    let console_path = format!("{path}/console");
+    let snapshot = wait_for(&app, &console_path, "live stderr").await;
+    let snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+    assert_eq!(snapshot["stdout"], "live stdout\n");
+    assert_eq!(snapshot["stderr"], "live stderr\n");
+    assert!(snapshot["run"]["ended_at"].is_null());
     std::fs::write(dir.path().join("release-run"), "").unwrap();
     let html = wait_for(&app, &path, "Exited unsuccessfully").await;
     assert!(html.contains("<dt>Exit code</dt><dd>7</dd>"));
     assert!(html.contains("<dt>Started</dt><dd>20"));
     assert!(html.contains("<dt>Ended</dt><dd>20"));
     assert!(html.contains("argument: --config\nargument: "));
-    assert!(html.contains("config with spaces.yaml\nargument: sub\nargument: "));
+    assert!(html.contains("config with spaces.yaml\nargument: --dry-run\nargument: sub\n"));
+    assert!(html.contains("argument: --match=--two words\n"));
+    assert!(html.contains("<dt>Mode</dt><dd>Dry run</dd>"));
+    assert!(html.contains("<dt>Name filter</dt><dd>--two words</dd>"));
     assert!(html.contains("separate stderr"));
     assert_eq!(std::fs::read(&settings.subscriptions).unwrap(), source);
 
@@ -191,6 +206,7 @@ async fn unfinished_history_is_recovered_and_launch_errors_are_visible() {
     let app = app::router(settings).await.unwrap();
     let html = body(get(&app, &format!("/runs/{unfinished}")).await).await;
     assert!(html.contains("Interrupted"));
+    assert!(html.contains("<dt>Mode</dt><dd>Download</dd>"));
     assert!(html.contains("Output before restart"));
 
     let response = submit(&app, &token(&app).await).await;
