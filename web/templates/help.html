@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Help{% endblock %}
+{% block content %}
+<h1>Help</h1>
+<h2 id="metadata">Meta Data</h2>
+<p>Use a TV Shows library for subscriptions with <code>web_youtube_tv_library</code>. If the setting is <code>"."</code>, keep the existing library root and show folders.</p>
+
+<h3>Jellyfin</h3>
+<p>Jellyfin reads local NFO files. Disable the online TV metadata providers and the YouTube metadata plugin for this library if you want it to use the generated metadata. After moving files, scan the library and refresh the show’s metadata. <a href="https://jellyfin.org/docs/general/server/metadata/nfo/">Jellyfin NFO guide</a></p>
+
+<h3>Plex</h3>
+<p>Choose <strong>Plex TV Series</strong> as the scanner and <strong>Plex NFO Series</strong> as the agent. The agent requires Plex Media Server 1.43.1 or newer. After moving files, scan the library, then use <strong>Refresh Metadata</strong> on the show. <a href="https://support.plex.tv/articles/using-nfo-metadata-files-with-plex/">Plex NFO guide</a></p>
+
+<p>Check watched status and playback progress on one show before migrating more.</p>
+{% endblock %}

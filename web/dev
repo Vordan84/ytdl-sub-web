@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+web_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+root="${web_dir%/web}"
+state="$web_dir/smoke/dev"
+
+usage() {
+    echo 'Usage: web/dev up [real|synthetic] | reload | artwork | test [fast|real] | logs | status | down' >&2
+    exit 2
+}
+
+action="${1:-up}"
+case "$action" in
+    up) mode="${2:-real}" ;;
+    artwork) mode=real ;;
+    reload|test|logs|status|down)
+        mode=real
+        if [[ -f "$state/mode" ]]; then
+            read -r mode < "$state/mode"
+        elif [[ "$action" == test ]]; then
+            mode=synthetic
+        fi
+        ;;
+    *) usage ;;
+esac
+case "$mode" in real|synthetic) ;; *) usage ;; esac
+
+export WEB_DEV_ROOT="$root"
+export WEB_DEV_UID="$(id -u)" WEB_DEV_GID="$(id -g)"
+export WEB_DEV_CACHE="$state/cache" WEB_DEV_DATA="$state/$mode"
+export WEB_DEV_PORT="${WEB_DEV_PORT:-8082}"
+
+if [[ "$mode" == real ]]; then
+    export WEB_DEV_SUBSCRIPTIONS="${YTDL_DEV_SUBSCRIPTIONS:-$root/examples/test_subscriptions.yaml}"
+    export WEB_DEV_CONFIG="$WEB_DEV_DATA/config.yaml"
+    export WEB_DEV_EXECUTABLE=ytdl-sub
+else
+    export WEB_DEV_SUBSCRIPTIONS="$WEB_DEV_DATA/subscriptions/subscriptions.yaml"
+    export WEB_DEV_CONFIG="$web_dir/fixtures/dev/config.yaml"
+    export WEB_DEV_EXECUTABLE=/repo/web/fixtures/dev/fake-ytdl-sub
+fi
+export WEB_DEV_SUBSCRIPTIONS_DIR="$(dirname -- "$WEB_DEV_SUBSCRIPTIONS")"
+export WEB_DEV_SUBSCRIPTIONS_FILE="$(basename -- "$WEB_DEV_SUBSCRIPTIONS")"
+
+compose() {
+    docker compose -p ytdl-web-dev -f "$web_dir/compose.dev.yaml" "$@"
+}
+
+copy_artwork() {
+    local media="$1" library image relative
+    for library in channels music music_videos; do
+        [[ -d "$media/$library" ]] || continue
+        while IFS= read -r -d '' image; do
+            [[ -r "$image" ]] || continue
+            relative="${image#"$media/$library/"}"
+            mkdir -p -- "$WEB_DEV_DATA/$library/$(dirname -- "$relative")"
+            cp -- "$image" "$WEB_DEV_DATA/$library/$relative" ||
+                printf 'Skipping unreadable artwork: %s\n' "$relative" >&2
+        done < <(find "$media/$library" -maxdepth 2 -type f -iname 'poster.jpg' -print0)
+    done
+}
+
+prepare() {
+    mkdir -p "$WEB_DEV_CACHE"/{cargo,target} "$WEB_DEV_DATA"/{work,history,channels,music,music_videos}
+    mkdir -m 700 -p "$WEB_DEV_DATA/cookies"
+    if [[ "$mode" == synthetic && ! -f "$WEB_DEV_SUBSCRIPTIONS" ]]; then
+        mkdir -p -- "$WEB_DEV_SUBSCRIPTIONS_DIR"
+        cp -- "$web_dir/fixtures/dev/subscriptions.yaml" "$WEB_DEV_SUBSCRIPTIONS"
+    fi
+    test -f "$WEB_DEV_SUBSCRIPTIONS" || {
+        printf 'Subscription file not found: %s\n' "$WEB_DEV_SUBSCRIPTIONS" >&2
+        return 1
+    }
+    if [[ "$mode" == synthetic || -f "$WEB_DEV_DATA/.seeded" ]]; then
+        return
+    fi
+
+    local preview="$web_dir/smoke/test-preview/profile-fixture"
+    local media="$preview/media" config="$preview/config.yaml"
+    if [[ -n "${YTDL_DEV_NAS_ROOT:-}" ]]; then
+        media="$YTDL_DEV_NAS_ROOT"
+        config="$YTDL_DEV_NAS_ROOT/config/config.yaml"
+    fi
+    if [[ ! -d "$media/channels" || ! -f "$config" ]]; then
+        echo 'Set YTDL_DEV_NAS_ROOT to the mounted ytdl-sub directory to seed the real fixture.' >&2
+        return 1
+    fi
+    install -m 600 "$config" "$WEB_DEV_CONFIG"
+    for library in channels music music_videos; do
+        if [[ -d "$media/$library" ]]; then
+            find "$media/$library" -maxdepth 1 -type f -name '*download-archive.json' \
+                -exec cp -t "$WEB_DEV_DATA/$library" -- {} +
+        fi
+    done
+    copy_artwork "$media"
+    local cookies="${YTDL_DEV_COOKIES:-$preview/cookies/cookies.firefox-private.txt}"
+    if [[ -f "$cookies" ]]; then
+        install -m 600 "$cookies" "$WEB_DEV_DATA/cookies/cookies.firefox-private.txt"
+    fi
+    touch "$WEB_DEV_DATA/.seeded"
+}
+
+wait_for_preview() {
+    local base="http://127.0.0.1:${WEB_DEV_PORT}"
+    if curl -fsS --retry 120 --retry-all-errors --retry-delay 1 --max-time 2 \
+        --retry-max-time 150 "$base/healthz" >/dev/null 2>&1; then
+        printf 'Development preview (%s) at %s\n' "$mode" "$base"
+    else
+        compose logs --tail 50 web
+        return 1
+    fi
+}
+
+case "$action" in
+    up)
+        prepare
+        compose up --build -d
+        printf '%s\n' "$mode" > "$state/mode"
+        wait_for_preview
+        ;;
+    reload)
+        compose restart web
+        wait_for_preview
+        ;;
+    artwork)
+        test -d "$WEB_DEV_DATA" || { echo 'Start the real dev preview first.' >&2; exit 1; }
+        test -n "${YTDL_DEV_NAS_ROOT:-}" || {
+            echo 'Set YTDL_DEV_NAS_ROOT to the mounted ytdl-sub directory.' >&2
+            exit 1
+        }
+        test -d "$YTDL_DEV_NAS_ROOT/channels"
+        copy_artwork "${YTDL_DEV_NAS_ROOT%/}"
+        ;;
+    test)
+        prepare
+        test_args=()
+        case "${2:-fast}" in
+            fast) ;;
+            real) test_args=(-- --include-ignored) ;;
+            *) usage ;;
+        esac
+        compose run --rm --no-deps --entrypoint cargo web \
+            test --locked --manifest-path /repo/web/Cargo.toml "${test_args[@]}"
+        ;;
+    logs) compose logs -f web ;;
+    status) compose ps web ;;
+    down) compose down ;;
+esac

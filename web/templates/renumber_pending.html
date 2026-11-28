@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Checking episode numbers{% endblock %}
+{% block content %}
+<h1>Checking episode numbers</h1>
+<div class="renumber-progress" id="renumber-progress" data-ready-url="/subscriptions/renumbering/{{ id }}/ready">
+  <span class="renumber-spinner" aria-hidden="true"></span>
+  <p role="status">Checking YouTube publication order for {{ subscription }}, season {{ year }}. Large channels and playlists can take several minutes.</p>
+</div>
+<noscript><p><a href="">Check for results</a></p></noscript>
+<p id="renumber-retry" hidden><a href="">Check for results</a></p>
+<script>
+  const progress = document.getElementById("renumber-progress");
+
+  async function waitForRenumbering() {
+    for (;;) {
+      const response = await fetch(progress.dataset.readyUrl, { cache: "no-store" });
+      if (response.status === 204) {
+        window.location.reload();
+        return;
+      }
+      if (response.status !== 202) {
+        throw new Error("Unable to check renumbering status");
+      }
+    }
+  }
+
+  waitForRenumbering().catch(() => {
+    progress.querySelector(".renumber-spinner").hidden = true;
+    progress.querySelector("[role=status]").textContent = "Couldn’t check for results. The job may still be running.";
+    document.getElementById("renumber-retry").hidden = false;
+  });
+</script>
+{% endblock %}

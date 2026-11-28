@@ -1,26 +1,341 @@
 {% extends "base.html" %}
+{% macro download_icon() %}
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+       stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+  </svg>
+{% endmacro %}
 {% block title %}Subscriptions{% endblock %}
 {% block content %}
 <h1>Subscriptions</h1>
-<p><code>{{ path }}</code></p>
-<p><strong>{{ report.status }}</strong></p>
-{% if !report.detail.is_empty() %}
-<pre>{{ report.detail }}</pre>
+<p class="subscription-status"><code title="{{ path }}">{{ filename }}</code><span aria-hidden="true">→</span><strong>{{ status }}</strong></p>
+<details>
+  <summary>Raw YAML</summary>
+  <pre><code>{{ raw }}</code></pre>
+</details>
+{% if !detail.is_empty() %}
+<pre>{{ detail }}</pre>
 {% endif %}
-<form method="post" action="/runs">
+<h2>Get</h2>
+<form id="run-form" method="post" action="/runs">
   <input type="hidden" name="token" value="{{ token }}">
-  <p><label for="mode">Mode</label>
-    <select id="mode" name="mode">
-      <option value="dry_run">Dry run</option>
-      <option value="download">Download</option>
-    </select>
-  </p>
-  <p><label for="name_filter">Subscription name contains (optional)</label>
-    <input id="name_filter" name="name_filter" type="text">
-  </p>
+  <input type="hidden" name="view" value="{{ view.view }}" data-current-view>
+  <div class="run-controls">
+    <fieldset class="run-toggle">
+      <legend>Mode</legend>
+      <label><input type="radio" name="mode" value="dry_run" checked> Dry run</label>
+      <label><input type="radio" name="mode" value="download"> Download</label>
+    </fieldset>
+    <div class="run-selection">
+      <fieldset class="run-toggle">
+        <legend>Selection</legend>
+        <label><input type="radio" name="scope" value="all" checked> All</label>
+        <label><input type="radio" name="scope" value="selected"> Selected</label>
+        <label><input type="radio" name="scope" value="filtered"> Filtered</label>
+      </fieldset>
+      <button id="get-subscriptions" type="submit" class="row-icon download-button"
+              aria-label="Get All (Dry run)" title="Get All (Dry run)">
+        {% call download_icon() %}
+      </button>
+    </div>
+  </div>
   <p>A dry run can contact sources and use cookies to fetch metadata. It skips media downloads.</p>
-  <button type="submit">Start run</button>
 </form>
-<h2>Raw YAML</h2>
-<pre><code>{{ report.raw }}</code></pre>
+{% if subscription_writes %}
+<form id="delete-form" method="post" action="/subscriptions/delete"
+      onsubmit="return confirm('Remove this subscription from YAML? Its downloaded media and archive will be kept.')">
+  <input type="hidden" name="token" value="{{ token }}">
+  <input type="hidden" name="view" value="{{ view.view }}" data-current-view>
+</form>
+{% endif %}
+  {% if total > 0 %}
+  {% if subscription_writes %}
+  <h2>Add</h2>
+  <form class="subscription-add add-subscription-form" method="post" action="/subscriptions">
+    <input type="hidden" name="token" value="{{ token }}">
+    <label>YouTube channel or playlist URL
+    <input name="url" type="url" placeholder="https://www.youtube.com/@channel" required maxlength="2048"></label>
+    <label>Subscription name (optional)
+    <input name="name" type="text" maxlength="100"></label>
+    <label>Category
+    <select name="category" required>
+      <option value="" selected>Choose a category</option>
+      {% for group in groups %}<option value="{{ group.category }}">{{ group.category }}</option>{% endfor %}
+    </select></label>
+    <label>Input filter
+    <select name="input">
+      <option value="">Inherited settings</option>
+      {% for name in profiles.input.keys() %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+    </select></label>
+    <label>Output filter
+    <select name="output">
+      <option value="">Inherited settings</option>
+      {% for name in profiles.output.keys() %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+    </select></label>
+    <label>Schedule
+    <select name="schedule">
+      <option value="">No schedule</option>
+      {% for schedule in schedules.entries %}<option value="{{ schedule.id }}">{{ schedule.name }}</option>{% endfor %}
+    </select></label>
+    <button type="submit" class="row-icon" aria-label="Add subscription" title="Add subscription">+</button>
+  </form>
+  {% endif %}
+  {% endif %}
+  <h2>Library</h2>
+  <div class="catalog-toolbar">
+  <label class="bulk-select"><input id="select-visible" type="checkbox"{% if visible == 0 %} disabled{% endif %}> <span id="select-visible-label">Select {{ visible }} subscription{% if visible != 1 %}s{% endif %}</span></label>
+  <div class="catalog-filter">
+  <label for="view" class="filter-icon" aria-hidden="true" title="Filter subscriptions"></label>
+  <select id="view" aria-label="Filter subscriptions">
+    <option value="">No view filter</option>
+    <optgroup label="Category">
+      {% for group in groups %}
+      {% let category = group.category %}
+      <option value="category:{{ category }}"{% if view.selected("category", category.as_str()) %} selected{% endif %}>{{ category }}</option>
+      {% endfor %}
+    </optgroup>
+    {% if !profiles.input.is_empty() %}
+    <optgroup label="Input filter">
+      {% for name in profiles.input.keys() %}
+      <option value="input:{{ name }}"{% if view.selected("input", name.as_str()) %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </optgroup>
+    {% endif %}
+    {% if !profiles.output.is_empty() %}
+    <optgroup label="Output filter">
+      {% for name in profiles.output.keys() %}
+      <option value="output:{{ name }}"{% if view.selected("output", name.as_str()) %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </optgroup>
+    {% endif %}
+  </select>
+  </div>
+  </div>
+  <p id="view-count" role="status"{% if visible == total %} hidden{% endif %}>Showing {{ visible }} of {{ total }} subscriptions. Get All still uses the full file.</p>
+  <p id="view-empty"{% if visible > 0 %} hidden{% endif %}>{% if total == 0 %}No subscriptions available.{% else %}No subscriptions match this filter.{% endif %}</p>
+  {% for group in groups %}
+  <section data-subscription-category{% if !group.visible %} hidden{% endif %}>
+  <div class="category-heading">
+    <input type="checkbox" data-category-select aria-label="Select visible subscriptions in {{ group.category }}"{% if !group.visible %} disabled{% endif %}>
+    <h3>{{ group.category }}</h3>
+  </div>
+  {% for row in group.rows %}
+  {% let entry = row.entry %}
+  <article class="subscription-entry" data-view-filters="{{ row.filters }}"{% if !row.visible %} hidden{% endif %}>
+    <div class="subscription-row">
+    <input type="checkbox" form="run-form" name="subscription" value="{{ entry.name }}" aria-label="Select {{ entry.name }}"{% if !row.visible %} disabled{% endif %}>
+    {% let youtube_url = row.youtube_url() %}
+    {% if let Some(url) = youtube_url %}<a class="subscription-source" href="{{ url }}" target="_blank" rel="noopener noreferrer">
+    {% else %}<span class="subscription-source">{% endif %}
+      <span class="channel-icon" aria-hidden="true">{{ row.initial() }}
+        {% if let Some(icon) = row.icon %}<img src="/artwork/{{ icon }}" width="32" height="32" alt="" loading="lazy" decoding="async" onerror="this.hidden = true">{% endif %}
+      </span>
+      <span class="subscription-name">{{ entry.name }}</span>
+    {% if youtube_url.is_some() %}</a>{% else %}</span>{% endif %}
+    <span class="subscription-archive">{{ entry.archive_entries }} archived</span>
+    <button type="submit" form="run-form" name="single" value="{{ entry.name }}"
+            class="row-icon download-button" aria-label="Get {{ entry.name }}" title="Get {{ entry.name }}"{% if !row.visible %} disabled{% endif %}>
+      {% call download_icon() %}
+    </button>
+    <button type="button" class="row-icon" data-details-toggle aria-expanded="{{ row.details_open }}"
+            aria-label="Edit {{ entry.name }}" title="Edit {{ entry.name }}">✎</button>
+    {% if subscription_writes %}
+    <button type="submit" form="delete-form" name="subscription" value="{{ entry.name }}"
+            class="row-icon" aria-label="Delete {{ entry.name }}" title="Delete {{ entry.name }}"{% if !row.visible %} disabled{% endif %}>🗑</button>
+    {% endif %}
+    </div>
+    <div data-entry-details{% if !row.details_open %} hidden{% endif %}>
+      {% if subscription_writes %}
+      <form method="post" action="/subscriptions/rename" class="subscription-add">
+        <input type="hidden" name="token" value="{{ token }}">
+        <input type="hidden" name="subscription" value="{{ entry.name }}">
+        <input type="hidden" name="view" value="{{ view.view }}" data-current-view>
+        <label>Subscription name <input name="new_name" value="{{ entry.name }}" required maxlength="100"></label>
+        <button type="submit">Rename</button>
+      </form>
+      {% endif %}
+      <p>Output folder <code>{{ entry.output_directory }}</code></p>
+      <h4>Sources</h4>
+      <ul>{% for url in entry.sources %}<li><code>{{ url }}</code></li>{% endfor %}</ul>
+      {% if !profiles.input.is_empty() || !profiles.output.is_empty() %}
+      <form method="post" action="/subscriptions/assign" class="subscription-add">
+        <input type="hidden" name="token" value="{{ token }}">
+        <input type="hidden" name="subscription" value="{{ entry.name }}">
+        <input type="hidden" name="view" value="{{ view.view }}" data-current-view>
+        <label>Input filter <select name="input">
+          <option value="">Inherited settings</option>
+          {% for name in profiles.input.keys() %}
+          <option value="{{ name }}"{% if name.as_str() == profiles.input_for(entry.name.as_str()) %} selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select></label>
+        <label>Output filter <select name="output">
+          <option value="">Inherited settings</option>
+          {% for name in profiles.output.keys() %}
+          <option value="{{ name }}"{% if name.as_str() == profiles.output_for(entry.name.as_str()) %} selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select></label>
+        <button type="submit">Save assignment</button>
+      </form>
+      {% endif %}
+      {% if !schedules.entries.is_empty() %}
+      <form method="post" action="/subscriptions/schedule" class="subscription-add">
+        <input type="hidden" name="token" value="{{ token }}">
+        <input type="hidden" name="subscription" value="{{ entry.name }}">
+        <input type="hidden" name="view" value="{{ view.view }}" data-current-view>
+        <label>Schedule
+          <select name="schedule">
+            <option value="">No schedule</option>
+            {% for schedule in schedules.entries %}
+            <option value="{{ schedule.id }}"{% if schedules.selected(entry.name.as_str(), schedule.id) %} selected{% endif %}>{{ schedule.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit">Save schedule</button>
+      </form>
+      {% endif %}
+      <form method="post" action="/subscriptions/update-media">
+        <input type="hidden" name="token" value="{{ token }}">
+        <input type="hidden" name="subscription" value="{{ entry.name }}">
+        <input type="hidden" name="view" value="{{ view.view }}" data-current-view>
+        <button type="submit">Preview updates to existing media</button>
+      </form>
+      {% if youtube_renumbering_enabled %}
+      <form method="post" action="/subscriptions/update-media" class="subscription-add">
+        <input type="hidden" name="token" value="{{ token }}">
+        <input type="hidden" name="subscription" value="{{ entry.name }}">
+        <input type="hidden" name="view" value="{{ view.view }}" data-current-view>
+        <label>Season year <input name="year" type="number" min="2005" max="{{ current_year }}" value="{{ current_year }}" required></label>
+        <button type="submit">Preview episode renumbering</button>
+      </form>
+      {% else %}
+      <p>Episode renumbering requires a <a href="/settings#youtube-numbering">YouTube Data API key</a>.</p>
+      {% endif %}
+      <h4>Inherited input settings</h4>
+      <pre>{{ entry.input_options }}</pre>
+      <h4>Inherited output settings</h4>
+      <pre>{{ entry.output_options }}</pre>
+    </div>
+  </article>
+  {% endfor %}
+  </section>
+  {% endfor %}
+{% if !missing_subscriptions.is_empty() %}
+<h2>Assignments for removed subscriptions</h2>
+{% for name in missing_subscriptions %}
+<form method="post" action="/subscriptions/assign">
+  <input type="hidden" name="token" value="{{ token }}">
+  <input type="hidden" name="subscription" value="{{ name }}">
+  <input type="hidden" name="input" value="">
+  <input type="hidden" name="output" value="">
+  <strong>{{ name }}</strong>
+  <button type="submit">Clear assignment</button>
+</form>
+{% endfor %}
+{% endif %}
+<script>
+  const viewSelect = document.getElementById("view");
+  const categories = Array.from(document.querySelectorAll("[data-subscription-category]"), node => ({
+    node,
+    checkbox: node.querySelector("[data-category-select]"),
+    rows: Array.from(node.querySelectorAll("[data-view-filters]"), row => ({
+      row,
+      filters: JSON.parse(row.dataset.viewFilters),
+      checkbox: row.querySelector("input[type=checkbox]"),
+      buttons: row.querySelectorAll("button"),
+      detailsButton: row.querySelector("[data-details-toggle]"),
+      details: row.querySelector("[data-entry-details]")
+    }))
+  }));
+  const rows = categories.flatMap(category => category.rows);
+  const selectVisible = document.getElementById("select-visible");
+  const viewFields = document.querySelectorAll("[data-current-view]");
+  const viewCount = document.getElementById("view-count");
+  const viewEmpty = document.getElementById("view-empty");
+  const selectVisibleLabel = document.getElementById("select-visible-label");
+  const runForm = document.getElementById("run-form");
+  const getButton = document.getElementById("get-subscriptions");
+  const scopeLabels = { all: "All", selected: "Selected", filtered: "Filtered" };
+  let selectedCount = 0;
+
+  function updateGetButton() {
+    const scope = runForm.elements.scope.value;
+    const dryRun = runForm.elements.mode.value === "dry_run";
+    const label = `Get ${scopeLabels[scope]}${dryRun ? " (Dry run)" : ""}`;
+    getButton.title = label;
+    getButton.setAttribute("aria-label", label);
+    getButton.disabled = (scope === "selected" && selectedCount === 0) ||
+      (scope === "filtered" && (!viewSelect.value || selectVisible.disabled));
+  }
+
+  function showDetails(entry, open) {
+    entry.details.hidden = !open;
+    entry.detailsButton.setAttribute("aria-expanded", String(open));
+  }
+
+  function updateBulkCheckbox(control, entries) {
+    const eligible = entries.filter(entry => !entry.checkbox.disabled);
+    const checked = eligible.filter(entry => entry.checkbox.checked).length;
+    control.disabled = eligible.length === 0;
+    control.checked = checked > 0 && checked === eligible.length;
+    control.indeterminate = checked > 0 && checked < eligible.length;
+    return checked;
+  }
+
+  function updateSelection() {
+    for (const category of categories) updateBulkCheckbox(category.checkbox, category.rows);
+    const visible = rows.filter(entry => !entry.checkbox.disabled).length;
+    selectedCount = updateBulkCheckbox(selectVisible, rows);
+    selectVisibleLabel.textContent = `Select ${visible} subscription${visible === 1 ? "" : "s"}`;
+    updateGetButton();
+  }
+
+  function selectRows(entries, checked) {
+    for (const entry of entries) {
+      if (!entry.checkbox.disabled) entry.checkbox.checked = checked;
+    }
+    updateSelection();
+  }
+
+  function filterSubscriptions() {
+    const selected = viewSelect.value;
+    let visible = 0;
+    for (const entry of rows) {
+      const { row, filters, checkbox, buttons } = entry;
+      const shown = !selected || filters.includes(selected);
+      showDetails(entry, false);
+      row.hidden = !shown;
+      checkbox.disabled = !shown;
+      for (const button of buttons) button.disabled = !shown;
+      if (shown) visible++;
+      else checkbox.checked = false;
+    }
+    for (const category of categories) {
+      category.node.hidden = !category.rows.some(entry => !entry.row.hidden);
+    }
+    viewCount.hidden = visible === rows.length;
+    viewCount.textContent = `Showing ${visible} of ${rows.length} subscriptions. Get All still uses the full file.`;
+    viewEmpty.hidden = visible !== 0;
+    updateSelection();
+    const url = new URL(window.location.href);
+    if (selected) url.searchParams.set("view", selected);
+    else url.searchParams.delete("view");
+    url.searchParams.delete("details");
+    for (const field of viewFields) field.value = selected;
+    window.history.replaceState(null, "", url);
+  }
+
+  runForm.addEventListener("change", updateGetButton);
+  viewSelect.addEventListener("change", filterSubscriptions);
+  selectVisible.addEventListener("change", () => selectRows(rows, selectVisible.checked));
+  for (const category of categories) {
+    category.checkbox.addEventListener("change", () => selectRows(category.rows, category.checkbox.checked));
+  }
+  for (const entry of rows) {
+    entry.checkbox.addEventListener("change", updateSelection);
+    entry.detailsButton.addEventListener("click", () => {
+      showDetails(entry, entry.details.hidden);
+    });
+  }
+  updateSelection();
+</script>
 {% endblock %}

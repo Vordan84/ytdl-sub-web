@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+<nav aria-label="Settings categories" class="settings-nav">
+  <a href="#general">General</a>
+  <a href="#schedules">Schedules</a>
+  <a href="#subscriptions">Subscriptions</a>
+</nav>
+
+<section aria-labelledby="general">
+<h2 id="general">General</h2>
+<h3 id="youtube-numbering">YouTube episode numbering</h3>
+{% if youtube_publication_enabled %}
+<p><strong>Publication order is enabled.</strong> {% if youtube_key_saved %}Using the saved API key.{% else %}Using the key from the server environment.{% endif %}</p>
+{% else %}
+<p><strong>Archive numbering is active.</strong> New seasons start with the first archived video. Save a key to enable episode renumbering.</p>
+{% endif %}
+<div class="schedule-row">
+  <form method="post" action="/settings/youtube-key" class="subscription-add">
+    <input type="hidden" name="token" value="{{ token }}">
+    <label>YouTube Data API key
+      <input name="key" type="password" autocomplete="new-password" spellcheck="false" maxlength="256" required>
+    </label>
+    <button type="submit">{% if youtube_key_saved %}Replace key{% else %}Save key{% endif %}</button>
+  </form>
+  {% if youtube_key_saved %}
+  <form method="post" action="/settings/youtube-key" onsubmit="return confirm('Remove the saved YouTube API key?')">
+    <input type="hidden" name="token" value="{{ token }}">
+    <button type="submit" name="remove" value="yes">Remove key</button>
+  </form>
+  {% endif %}
+</div>
+</section>
+
+<section aria-labelledby="schedules">
+<h2 id="schedules">Schedules</h2>
+<p>Times use the server time zone ({{ schedule_timezone }}). Missed downloads during downtime are skipped. <a href="/runs#schedule-activity">View the last 7 days of schedule activity</a>.</p>
+<form method="post" action="/settings/schedules" class="subscription-add">
+  <input type="hidden" name="token" value="{{ token }}">
+  <label>Name <input name="name" required maxlength="80"></label>
+  <label>Time <input type="time" name="time" required></label>
+  <fieldset class="schedule-days">
+    <legend>Days</legend>
+    {% for day in schedule_days %}
+    <label><input type="checkbox" name="{{ day }}" checked> {{ day }}</label>
+    {% endfor %}
+  </fieldset>
+  <button type="submit">Add schedule</button>
+</form>
+{% for schedule in schedules.entries %}
+<div class="schedule-row">
+  <form method="post" action="/settings/schedules" class="subscription-add">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="id" value="{{ schedule.id }}">
+    <label>Name <input name="name" value="{{ schedule.name }}" required maxlength="80"></label>
+    <label>Time <input type="time" name="time" value="{{ schedule.time_value() }}" required></label>
+    <fieldset class="schedule-days">
+      <legend>Days</legend>
+      {% for day in schedule_days %}
+      <label><input type="checkbox" name="{{ day }}"{% if schedule.has_day(loop.index0) %} checked{% endif %}> {{ day }}</label>
+      {% endfor %}
+    </fieldset>
+    <button type="submit">Save</button>
+  </form>
+  <form method="post" action="/settings/schedules/delete"
+        onsubmit="return confirm('Delete this schedule and unassign its subscriptions?')">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="id" value="{{ schedule.id }}">
+    <button type="submit" aria-label="Delete schedule {{ schedule.name }}">Delete</button>
+  </form>
+</div>
+{% endfor %}
+</section>
+
+<section aria-labelledby="subscriptions">
+<h2 id="subscriptions">Subscriptions</h2>
+{% if !report.global_settings.is_empty() %}
+<details>
+  <summary>Global subscription presets · <code>__preset__</code></summary>
+  {% for block in report.global_settings %}
+  <details>
+    <summary>{{ block.name }}</summary>
+    <pre><code>{{ block.settings }}</code></pre>
+  </details>
+  {% endfor %}
+</details>
+{% endif %}
+
+<p>Input and output profiles override inherited settings on web runs. Assign them in each subscription’s details. Review folder and retention changes with a dry run before downloading.</p>
+<h3>Define an input or output profile</h3>
+<form method="post" action="/settings">
+  <input type="hidden" name="token" value="{{ token }}">
+  <p><label>Kind <select name="kind"><option value="input">Input</option><option value="output">Output</option></select></label>
+     <label>Name <input name="name" required maxlength="80"></label></p>
+  <p><label>Settings YAML<br><textarea name="settings" rows="8" cols="48" required></textarea></label></p>
+  <button type="submit">Save profile</button>
+</form>
+<details>
+  <summary>Settings examples</summary>
+  <p>Input</p>
+  <pre>ytdl_options:
+  format_sort: [res:1080]
+subtitles:
+  languages: [en, de]</pre>
+  <p>Output</p>
+  <pre>output_options:
+  output_directory: /channels
+  keep_files_after: today-30days</pre>
+</details>
+<p>Rename a profile by editing its name. Assigned subscriptions follow the new name. Clear or change those assignments before deleting a profile.</p>
+{% for (name, yaml) in profiles.input %}
+<details>
+  <summary>Input · {{ name }}</summary>
+  <form method="post" action="/settings">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="kind" value="input">
+    <input type="hidden" name="previous" value="{{ name }}">
+    <p><label>Name <input name="name" value="{{ name }}" required maxlength="80"></label></p>
+    <p><label>Settings YAML<br><textarea name="settings" rows="8" cols="48" required>{{ yaml }}</textarea></label></p>
+    <button type="submit">Save changes</button>
+  </form>
+  <form method="post" action="/settings/delete">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="kind" value="input">
+    <input type="hidden" name="name" value="{{ name }}">
+    <button type="submit">Delete input profile</button>
+  </form>
+</details>
+{% endfor %}
+{% for (name, yaml) in profiles.output %}
+<details>
+  <summary>Output · {{ name }}</summary>
+  <form method="post" action="/settings">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="kind" value="output">
+    <input type="hidden" name="previous" value="{{ name }}">
+    <p><label>Name <input name="name" value="{{ name }}" required maxlength="80"></label></p>
+    <p><label>Settings YAML<br><textarea name="settings" rows="8" cols="48" required>{{ yaml }}</textarea></label></p>
+    <button type="submit">Save changes</button>
+  </form>
+  <form method="post" action="/settings/delete">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="kind" value="output">
+    <input type="hidden" name="name" value="{{ name }}">
+    <button type="submit">Delete output profile</button>
+  </form>
+</details>
+{% endfor %}
+</section>
+{% endblock %}

@@ -1,0 +1,16 @@
+ARG YTDL_SUB_IMAGE=ghcr.io/jmbannon/ytdl-sub:ubuntu-latest
+FROM rust:1.90-bookworm AS rust
+
+FROM ${YTDL_SUB_IMAGE}
+COPY --from=rust /usr/local/cargo/bin /usr/local/cargo/bin
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+ENV PATH=/usr/local/cargo/bin:$PATH \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/cache/cargo \
+    CARGO_TARGET_DIR=/cache/target \
+    CARGO_TERM_COLOR=never \
+    HOME=/work
+WORKDIR /work
+ENTRYPOINT []

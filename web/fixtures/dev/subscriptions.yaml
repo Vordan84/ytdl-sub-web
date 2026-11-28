@@ -1,0 +1,16 @@
+__preset__:
+  overrides:
+    tv_show_directory: /channels
+    only_recent_date_range: 30days
+    only_recent_max_files: 10
+  subtitles:
+    languages: [en, de]
+
+Jellyfin TV Show by Date:
+  = Documentaries | Only Recent | Max 1080p:
+    Archive Field Notes: https://example.invalid/field-notes
+    Small Museums: https://example.invalid/museums
+  = News | Only Recent | Max 1080p:
+    Regional Report: https://example.invalid/regional-report
+  = Games | Max 2160p:
+    Pixel Workshop: https://example.invalid/pixel-workshop

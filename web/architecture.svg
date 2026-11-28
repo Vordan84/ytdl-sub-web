@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 720" width="1160" height="720" role="img" aria-labelledby="title"><title id="title">ytdl-sub web architecture</title><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#47617d"/></marker></defs>
+<rect x="0" y="0" width="1160" height="720" rx="14" fill="#f6f8fc" stroke="none"/>
+<text x="30" y="49" font-family="system-ui,sans-serif" font-size="31" font-weight="700" fill="#16304f">ytdl-sub web architecture</text>
+<text x="31" y="77" font-family="system-ui,sans-serif" font-size="17" font-weight="400" fill="#16304f">Frontend, downloader, and media library</text>
+<rect x="203" y="108" width="548" height="438" rx="14" fill="#e7f0ff" stroke="#c3d6ef"/>
+<text x="224" y="139" font-family="system-ui,sans-serif" font-size="18" font-weight="650" fill="#16304f">Web Docker container</text>
+<rect x="799" y="108" width="336" height="438" rx="14" fill="#e7f5ef" stroke="#bcded1"/>
+<text x="822" y="139" font-family="system-ui,sans-serif" font-size="18" font-weight="650" fill="#16304f">Mounted storage</text>
+<path d="M169 204H225" fill="none" stroke="#47617d" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M341 240V305" fill="none" stroke="#47617d" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M600 240V305" fill="none" stroke="#47617d" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M600 375V447" fill="none" stroke="#47617d" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M729 200H822" fill="none" stroke="#47617d" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M450 325H472V275H785V322H822" fill="none" stroke="#47617d" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M729 345H822" fill="none" stroke="#47617d" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M729 366H770V470H822" fill="none" stroke="#47617d" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M450 381H472V425H787V501H822" fill="none" stroke="#47617d" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M341 407V604" fill="none" stroke="#47617d" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M600 517V604" fill="none" stroke="#47617d" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M970 519V604" fill="none" stroke="#47617d" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="25" y="170" width="144" height="70" rx="14" fill="white" stroke="#bacde0"/>
+<text x="40" y="196" font-family="system-ui,sans-serif" font-size="17" font-weight="650" fill="#16304f">Browser</text>
+<text x="40" y="218" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">HTTP</text>
+<rect x="225" y="165" width="504" height="75" rx="14" fill="white" stroke="#bacde0"/>
+<text x="240" y="191" font-family="system-ui,sans-serif" font-size="17" font-weight="650" fill="#16304f">Rust / Axum</text>
+<text x="240" y="213" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">Pages, catalog cache, scheduler, run queue and live logs</text>
+<rect x="225" y="305" width="225" height="102" rx="14" fill="white" stroke="#bacde0"/>
+<text x="240" y="331" font-family="system-ui,sans-serif" font-size="17" font-weight="650" fill="#16304f">Python adapter</text>
+<text x="240" y="353" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">YAML validation and edits</text>
+<text x="240" y="371" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">Episode numbering and NFOs</text>
+<rect x="500" y="305" width="229" height="70" rx="14" fill="white" stroke="#bacde0"/>
+<text x="515" y="331" font-family="system-ui,sans-serif" font-size="17" font-weight="650" fill="#16304f">ytdl-sub CLI</text>
+<text x="515" y="353" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">Manual and scheduled runs</text>
+<rect x="500" y="447" width="229" height="70" rx="14" fill="white" stroke="#bacde0"/>
+<text x="515" y="473" font-family="system-ui,sans-serif" font-size="17" font-weight="650" fill="#16304f">yt-dlp</text>
+<text x="515" y="495" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">Metadata and downloads</text>
+<rect x="822" y="165" width="290" height="90" rx="14" fill="white" stroke="#bacde0"/>
+<text x="837" y="191" font-family="system-ui,sans-serif" font-size="17" font-weight="650" fill="#16304f">Web history volume</text>
+<text x="837" y="213" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">Profiles, schedules, run logs,</text>
+<text x="837" y="231" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">episode database and API key</text>
+<rect x="822" y="305" width="290" height="76" rx="14" fill="white" stroke="#bacde0"/>
+<text x="837" y="331" font-family="system-ui,sans-serif" font-size="17" font-weight="650" fill="#16304f">YAML configuration</text>
+<text x="837" y="353" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">subscriptions.yaml and config.yaml</text>
+<rect x="822" y="445" width="290" height="74" rx="14" fill="white" stroke="#bacde0"/>
+<text x="837" y="471" font-family="system-ui,sans-serif" font-size="17" font-weight="650" fill="#16304f">channels/</text>
+<text x="837" y="493" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">Videos, artwork, NFOs and archives</text>
+<rect x="225" y="604" width="225" height="76" rx="14" fill="white" stroke="#bacde0"/>
+<text x="240" y="630" font-family="system-ui,sans-serif" font-size="17" font-weight="650" fill="#16304f">YouTube Data API</text>
+<text x="240" y="652" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">Publication dates if configured</text>
+<rect x="500" y="604" width="229" height="76" rx="14" fill="white" stroke="#bacde0"/>
+<text x="515" y="630" font-family="system-ui,sans-serif" font-size="17" font-weight="650" fill="#16304f">YouTube</text>
+<text x="515" y="652" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">Video metadata and media</text>
+<rect x="822" y="604" width="290" height="76" rx="14" fill="white" stroke="#bacde0"/>
+<text x="837" y="630" font-family="system-ui,sans-serif" font-size="17" font-weight="650" fill="#16304f">Jellyfin and Plex</text>
+<text x="837" y="652" font-family="system-ui,sans-serif" font-size="14" font-weight="400" fill="#16304f">Read the channel library</text>
+</svg>

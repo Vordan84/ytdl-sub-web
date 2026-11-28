@@ -1,0 +1,11 @@
+services:
+  web:
+    environment:
+      YTDL_WEB_ALLOW_SUBSCRIPTION_WRITES: "1"
+      YTDL_WEB_SUBSCRIPTIONS: /subscriptions/${WEB_SUBSCRIPTIONS_FILENAME:?Set WEB_SUBSCRIPTIONS_FILENAME}
+    volumes:
+      - type: bind
+        source: ${WEB_SUBSCRIPTIONS_DIRECTORY:?Set WEB_SUBSCRIPTIONS_DIRECTORY}
+        target: /subscriptions
+        bind:
+          create_host_path: false

@@ -10,19 +10,24 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::{
     fs,
-    io::{AsyncReadExt, AsyncSeekExt},
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     process::Command,
     sync::Mutex,
 };
 use uuid::Uuid;
 
-use crate::Settings;
+use crate::{
+    Settings,
+    catalog::CatalogCache,
+    subscriptions::{write_exporter, youtube_tv_command},
+};
 
 #[derive(Clone)]
 pub(crate) struct History {
     path: PathBuf,
     active: Arc<Mutex<()>>,
     _lock: Arc<File>,
+    catalog: Arc<CatalogCache>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -32,6 +37,10 @@ pub(crate) struct Run {
     pub mode: RunMode,
     #[serde(default)]
     pub name_filter: Option<String>,
+    #[serde(default)]
+    pub selected_names: Vec<String>,
+    #[serde(default)]
+    pub schedule: Option<String>,
     pub started_at: DateTime<Utc>,
     pub ended_at: Option<DateTime<Utc>>,
     pub exit_code: Option<i32>,
@@ -92,7 +101,7 @@ pub(crate) enum StartError {
 }
 
 impl History {
-    pub async fn open(path: PathBuf) -> io::Result<Self> {
+    pub async fn open(path: PathBuf, catalog: Arc<CatalogCache>) -> io::Result<Self> {
         fs::create_dir_all(&path).await?;
         let lock = OpenOptions::new()
             .create(true)
@@ -105,6 +114,7 @@ impl History {
             path,
             active: Arc::new(Mutex::new(())),
             _lock: Arc::new(lock),
+            catalog,
         };
         for mut run in history.list().await? {
             if run.ended_at.is_none() && !run.interrupted {
@@ -158,17 +168,23 @@ impl History {
         fs::rename(pending, directory.join("run.json")).await
     }
 
+    pub(crate) fn lock_idle(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, StartError> {
+        self.active
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| StartError::Busy)
+    }
+
     pub async fn start(
         &self,
         settings: Settings,
         mode: RunMode,
         name_filter: Option<String>,
+        selected_names: Vec<String>,
+        selected_yaml: Option<Vec<u8>>,
+        schedule: Option<String>,
     ) -> Result<Uuid, StartError> {
-        let guard = self
-            .active
-            .clone()
-            .try_lock_owned()
-            .map_err(|_| StartError::Busy)?;
+        let guard = self.lock_idle()?;
         let id = Uuid::new_v4();
         fs::create_dir(self.directory(id))
             .await
@@ -177,6 +193,8 @@ impl History {
             id,
             mode,
             name_filter,
+            selected_names,
+            schedule,
             started_at: Utc::now(),
             ended_at: None,
             exit_code: None,
@@ -188,13 +206,19 @@ impl History {
 
         let history = self.clone();
         tokio::spawn(async move {
-            match execute(&settings, &history.directory(id), &run).await {
-                Ok(status) => run.record_exit(status),
+            match execute(&settings, &history.directory(id), &run, selected_yaml).await {
+                Ok((status, export_error)) => {
+                    run.record_exit(status);
+                    run.error = export_error;
+                }
                 Err(error) => run.error = Some(error.to_string()),
             }
             run.ended_at = Some(Utc::now());
             if let Err(error) = history.save(&run).await {
                 eprintln!("Unable to save result for run {id}: {error}");
+            }
+            if matches!(run.mode, RunMode::Download) {
+                history.catalog.invalidate();
             }
             drop(guard);
         });
@@ -210,7 +234,12 @@ impl History {
     }
 }
 
-async fn execute(settings: &Settings, directory: &Path, run: &Run) -> io::Result<ExitStatus> {
+async fn execute(
+    settings: &Settings,
+    directory: &Path,
+    run: &Run,
+    selected_yaml: Option<Vec<u8>>,
+) -> io::Result<(ExitStatus, Option<String>)> {
     let stdout = fs::File::create(directory.join("stdout.log"))
         .await?
         .into_std()
@@ -234,11 +263,81 @@ async fn execute(settings: &Settings, directory: &Path, run: &Run) -> io::Result
     if matches!(run.mode, RunMode::DryRun) {
         command.arg("--dry-run");
     }
-    command.arg("sub").arg(&settings.subscriptions);
+    let snapshot_path = directory.join("selected.yaml");
+    let subscriptions = if let Some(yaml) = selected_yaml {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&snapshot_path).await?;
+        file.write_all(&yaml).await?;
+        file.flush().await?;
+        &snapshot_path
+    } else {
+        &settings.subscriptions
+    };
+    command.arg("sub").arg(subscriptions);
     if let Some(filter) = &run.name_filter {
         command.arg(format!("--match={filter}"));
     }
-    command.spawn()?.wait().await
+    let export_enabled = matches!(run.mode, RunMode::Download)
+        && fs::read(subscriptions).await.is_ok_and(|yaml| {
+            let setting = b"web_youtube_tv_library";
+            yaml.windows(setting.len()).any(|window| window == setting)
+        });
+    let result = async {
+        if export_enabled {
+            youtube_tv_export(settings, directory, subscriptions, run, "before").await?;
+        }
+        let status = command.spawn()?.wait().await?;
+        let export_error = if export_enabled && status.success() {
+            youtube_tv_export(settings, directory, subscriptions, run, "after")
+                .await
+                .err()
+                .map(|error| error.to_string())
+        } else {
+            None
+        };
+        Ok((status, export_error))
+    }
+    .await;
+    if subscriptions == &snapshot_path
+        && let Err(error) = fs::remove_file(&snapshot_path).await
+    {
+        eprintln!(
+            "Unable to remove run snapshot {}: {error}",
+            snapshot_path.display()
+        );
+    }
+    result
+}
+
+async fn youtube_tv_export(
+    settings: &Settings,
+    directory: &Path,
+    subscriptions: &Path,
+    run: &Run,
+    phase: &str,
+) -> io::Result<()> {
+    let stdout = OpenOptions::new()
+        .append(true)
+        .open(directory.join("stdout.log"))?;
+    let stderr = OpenOptions::new()
+        .append(true)
+        .open(directory.join("stderr.log"))?;
+    let mut command = youtube_tv_command(settings, subscriptions, phase).await?;
+    command.stdout(stdout).stderr(stderr);
+    if let Some(filter) = &run.name_filter {
+        command.arg(format!("--export-name-filter={filter}"));
+    }
+    let mut child = command.spawn()?;
+    write_exporter(&mut child).await?;
+    if !child.wait().await?.success() {
+        return Err(io::Error::other(format!(
+            "YouTube TV export failed ({phase} downloads). See the run console."
+        )));
+    }
+    Ok(())
 }
 
 async fn read_log(path: PathBuf) -> io::Result<String> {

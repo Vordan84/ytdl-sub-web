@@ -6,6 +6,11 @@
 <dl>
   <dt>Mode</dt><dd>{{ run.mode.label() }}</dd>
   {% if let Some(filter) = run.name_filter %}<dt>Name filter</dt><dd>{{ filter }}</dd>{% endif %}
+  {% if let Some(schedule) = run.schedule %}<dt>Schedule</dt><dd>{{ schedule }}</dd>{% endif %}
+  {% if !run.selected_names.is_empty() %}
+  <dt>Selected subscriptions</dt>
+  <dd><ul>{% for name in run.selected_names %}<li>{{ name }}</li>{% endfor %}</ul></dd>
+  {% endif %}
   <dt>Started</dt><dd>{{ run.started_at.to_rfc3339() }}</dd>
   <dt>Ended</dt><dd>{% if let Some(end) = run.ended_at %}{{ end.to_rfc3339() }}{% else %}Unavailable{% endif %}</dd>
   {% if let Some(code) = run.exit_code %}<dt>Exit code</dt><dd>{{ code }}</dd>{% endif %}

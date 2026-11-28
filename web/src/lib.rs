@@ -1,6 +1,11 @@
 pub mod app;
+mod artwork;
+mod catalog;
+mod profiles;
 mod runs;
+mod schedules;
 mod subscriptions;
+mod youtube_key;
 
 use std::{env, io, net::SocketAddr, path::PathBuf};
 
@@ -12,6 +17,7 @@ pub struct Settings {
     pub history_dir: PathBuf,
     pub executable: PathBuf,
     pub python: PathBuf,
+    pub subscription_writes: bool,
 }
 
 impl Settings {
@@ -25,6 +31,8 @@ impl Settings {
             history_dir: work_dir.join(path_env("YTDL_WEB_HISTORY_DIR", ".history")),
             executable: command_path("YTDL_WEB_EXECUTABLE", "ytdl-sub")?,
             python: command_path("YTDL_WEB_PYTHON", "python3")?,
+            subscription_writes: env::var("YTDL_WEB_ALLOW_SUBSCRIPTION_WRITES").as_deref()
+                == Ok("1"),
             work_dir,
         })
     }

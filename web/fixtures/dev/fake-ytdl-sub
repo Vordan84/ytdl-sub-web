@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+case " $* " in
+  *" --dry-run "*) echo 'Fixture dry run started' ;;
+  *) echo 'Fixture download started' ;;
+esac
+sleep 1
+echo 'Fixture output complete'
+echo 'Fixture diagnostic' >&2

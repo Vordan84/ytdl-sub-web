@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Update existing media{% endblock %}
+{% block content %}
+{% let no_changes = year.is_some() && plan.visible_uploads.is_some() && plan.renumbering.is_empty() %}
+<h1>Update existing media</h1>
+<p><a href="{{ back }}">Back to {{ subscription }}</a></p>
+<h2>{{ subscription }}</h2>
+{% if applied %}
+<p role="status">Updated the TV library and the ytdl-sub archive.</p>
+{% else if !plan.library.is_empty() && !no_changes %}
+<p>Preview of moves into <code>{{ plan.library }}</code> and path updates in <code>{{ plan.archive }}</code>.</p>
+{% endif %}
+{% if let Some(year) = year %}
+<h3>Season {{ year }} episode numbers</h3>
+{% if let Some(count) = plan.visible_uploads %}
+<p>{{ count }} eligible uploads ranked by {% if plan.publication_order %}publication time{% else %}upload date{% endif %}. Shorts are excluded. The preview can leave gaps for other episodes you haven’t downloaded.</p>
+{% if plan.renumbering.is_empty() %}
+<p>No archived episode numbers would change.</p>
+{% else %}
+<ul>
+  {% for episode in plan.renumbering %}<li>{{ episode.title }} · {{ episode.before }} → {% if let Some(season) = episode.season %}Season {{ season }}, Episode {% endif %}{{ episode.after }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
+{% if !applied && !plan.renumbering.is_empty() %}
+<p><strong>Plex and Jellyfin may treat renumbered episodes as new items. Watched status and playback progress can be lost.</strong></p>
+{% endif %}
+{% endif %}
+{% if !plan.issues.is_empty() %}
+<h3>Issues</h3>
+<ul>{% for issue in plan.issues %}<li>{{ issue }}</li>{% endfor %}</ul>
+{% endif %}
+{% if !no_changes && !plan.files.is_empty() %}
+<h3>{{ plan.files.len() }} file moves</h3>
+<p>The export writes episode, season, and show NFOs alongside the media.</p>
+<ul>
+  {% for file in plan.files %}
+  <li>{{ file.action }}<br><code>{{ file.source }}</code><br>→ <code>{{ file.destination }}</code></li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if !no_changes && !plan.metadata.is_empty() %}
+<details>
+  <summary>{{ plan.metadata.len() }} NFO files</summary>
+  <ul>{% for file in plan.metadata %}<li><code>{{ file }}</code></li>{% endfor %}</ul>
+</details>
+{% endif %}
+{% if !applied && !no_changes %}
+<form method="post" action="/subscriptions/update-media">
+  <input type="hidden" name="token" value="{{ token }}">
+  <input type="hidden" name="subscription" value="{{ subscription }}">
+  <input type="hidden" name="view" value="{{ view }}">
+  {% if let Some(year) = year %}<input type="hidden" name="year" value="{{ year }}">{% endif %}
+  {% if !plan.approval.is_empty() %}
+  <input type="hidden" name="approval" value="{{ plan.approval }}">
+  {% if plan.approval == "resume" %}
+  <button type="submit">Resume interrupted move</button>
+  {% else if year.is_some() %}
+  <p><label><input type="checkbox" name="confirm_renumbering" value="yes" required> I understand the effect on watch state.</label></p>
+  <button type="submit">Apply episode renumbering</button>
+  {% else %}
+  <button type="submit">Apply updates</button>
+  {% endif %}
+  {% else %}
+  <button type="submit">Preview again</button>
+  {% endif %}
+</form>
+{% endif %}
+{% endblock %}

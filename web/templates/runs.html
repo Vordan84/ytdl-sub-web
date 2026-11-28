@@ -2,12 +2,34 @@
 {% block title %}Run history{% endblock %}
 {% block content %}
 <h1>Run history</h1>
+<h2 id="schedule-activity">Scheduled downloads · last 7 days</h2>
+<p><strong>{{ scheduled_successes }}</strong> successful · <strong>{{ scheduled_failures }}</strong> failed · <strong>{{ schedule_warnings }}</strong> warnings</p>
+{% if schedule_activity.is_empty() %}
+<p>No scheduled activity in the last 7 days.</p>
+{% else %}
+<div class="schedule-report">
+<table>
+  <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Schedule</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead>
+  <tbody>
+    {% for event in schedule_activity %}
+    <tr>
+      <td><time datetime="{{ event.at.to_rfc3339() }}">{{ event.at.format("%Y-%m-%d %H:%M") }}</time></td>
+      <td>{{ event.name }}</td>
+      <td><strong>{{ event.status.label() }}</strong></td>
+      <td>{{ event.message }}{% if let Some(id) = event.run_id %} · <a href="/runs/{{ id }}">Run details</a>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+<h2>All runs</h2>
 {% if runs.is_empty() %}
 <p>No runs yet.</p>
 {% else %}
 <ul>
 {% for run in runs %}
-  <li><a href="/runs/{{ run.id }}">{{ run.started_at.format("%Y-%m-%d %H:%M:%S UTC") }}</a> · {{ run.mode.label() }} · {{ run.status() }}</li>
+  <li><a href="/runs/{{ run.id }}">{{ run.started_at.format("%Y-%m-%d %H:%M:%S UTC") }}</a> · {{ run.mode.label() }} · {{ run.status() }}{% if let Some(schedule) = run.schedule %} · {{ schedule }}{% endif %}</li>
 {% endfor %}
 </ul>
 {% endif %}

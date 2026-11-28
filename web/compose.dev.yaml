@@ -1,0 +1,44 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+      args:
+        YTDL_SUB_IMAGE: ${YTDL_SUB_IMAGE:-ghcr.io/jmbannon/ytdl-sub:ubuntu-latest}
+    init: true
+    user: "${WEB_DEV_UID:?}:${WEB_DEV_GID:?}"
+    ports:
+      - "127.0.0.1:${WEB_DEV_PORT:-8082}:8080"
+    environment:
+      YTDL_WEB_YOUTUBE_API_KEY: ${YTDL_WEB_YOUTUBE_API_KEY:-}
+      TZ: ${WEB_TIMEZONE:-UTC}
+      YTDL_WEB_BIND: 0.0.0.0:8080
+      YTDL_WEB_HISTORY_DIR: /history
+      YTDL_WEB_CONFIG: /inputs/config.yaml
+      YTDL_WEB_SUBSCRIPTIONS: /subscriptions/${WEB_DEV_SUBSCRIPTIONS_FILE:?}
+      YTDL_WEB_ALLOW_SUBSCRIPTION_WRITES: "1"
+      YTDL_WEB_EXECUTABLE: ${WEB_DEV_EXECUTABLE:?}
+    command:
+      - sh
+      - -ec
+      - cargo build --locked --manifest-path /repo/web/Cargo.toml && exec /cache/target/debug/ytdl-sub-web
+    volumes:
+      - ${WEB_DEV_ROOT:?}:/repo:ro
+      - ${WEB_DEV_CACHE:?}:/cache
+      - ${WEB_DEV_DATA:?}/work:/work
+      - ${WEB_DEV_DATA:?}/history:/history
+      - ${WEB_DEV_DATA:?}/channels:/channels
+      - ${WEB_DEV_DATA:?}/music:/music
+      - ${WEB_DEV_DATA:?}/music_videos:/music_videos
+      - ${WEB_DEV_DATA:?}/cookies:/config/cookies
+      - type: bind
+        source: ${WEB_DEV_SUBSCRIPTIONS_DIR:?}
+        target: /subscriptions
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WEB_DEV_CONFIG:?}
+        target: /inputs/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
