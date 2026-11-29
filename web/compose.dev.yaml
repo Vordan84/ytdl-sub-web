@@ -10,10 +10,12 @@ services:
     ports:
       - "127.0.0.1:${WEB_DEV_PORT:-8082}:8080"
     environment:
+      YTDL_WEB_INSECURE_HTTP: "1"
       YTDL_WEB_YOUTUBE_API_KEY: ${YTDL_WEB_YOUTUBE_API_KEY:-}
       TZ: ${WEB_TIMEZONE:-UTC}
       YTDL_WEB_BIND: 0.0.0.0:8080
       YTDL_WEB_HISTORY_DIR: /history
+      YTDL_WEB_SECRETS_KEY_FILE: /run/secrets/ytdl-master-key
       YTDL_WEB_CONFIG: /inputs/config.yaml
       YTDL_WEB_SUBSCRIPTIONS: /subscriptions/${WEB_DEV_SUBSCRIPTIONS_FILE:?}
       YTDL_WEB_ALLOW_SUBSCRIPTION_WRITES: "1"
@@ -27,6 +29,12 @@ services:
       - ${WEB_DEV_CACHE:?}:/cache
       - ${WEB_DEV_DATA:?}/work:/work
       - ${WEB_DEV_DATA:?}/history:/history
+      - type: bind
+        source: ${WEB_DEV_SECRET_KEY:?}
+        target: /run/secrets/ytdl-master-key
+        read_only: true
+        bind:
+          create_host_path: false
       - ${WEB_DEV_DATA:?}/channels:/channels
       - ${WEB_DEV_DATA:?}/music:/music
       - ${WEB_DEV_DATA:?}/music_videos:/music_videos

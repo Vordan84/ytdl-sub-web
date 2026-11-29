@@ -609,7 +609,7 @@ pub(crate) async fn update_media(
             ));
         }
         let target = targets.pop();
-        let key = youtube_key::load(&settings.history_dir)
+        let key = youtube_key::load(settings)
             .await?
             .map(|key| key.value)
             .filter(|key| !key.is_empty());

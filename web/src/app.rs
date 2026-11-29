@@ -4,7 +4,7 @@ use chrono::{Datelike, Local, NaiveTime, Utc};
 
 use askama::Template;
 use axum::{
-    Form, Json, Router,
+    Extension, Form, Json, Router,
     body::{Bytes, to_bytes},
     extract::{Path, Query, RawForm, State},
     http::{StatusCode, Uri, header},
@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::{
     Settings,
     artwork::Artwork,
+    auth::{Auth, Session},
     catalog::CatalogCache,
     profiles::{Assignment, Kind, ProfileStore, Profiles},
     runs::{History, Run, RunMode, StartError},
@@ -34,7 +35,6 @@ struct App {
     settings: Settings,
     history: Arc<History>,
     catalog: Arc<CatalogCache>,
-    form_token: Uuid,
     profiles: Arc<Mutex<ProfileStore>>,
     artwork: Arc<Mutex<BTreeMap<Uuid, Artwork>>>,
     renumber_job: Arc<Mutex<Option<RenumberJob>>>,
@@ -43,6 +43,8 @@ struct App {
 pub async fn router(settings: Settings) -> io::Result<Router> {
     let catalog = CatalogCache::new(settings.clone());
     let history = History::open(settings.history_dir.clone(), Arc::clone(&catalog)).await?;
+    youtube_key::initialize(&settings).await?;
+    let auth = Auth::open(&settings.history_dir)?;
     let mut profiles = ProfileStore::open(&settings.history_dir)?;
     let report = catalog.get().await;
     if report.status == "Valid" {
@@ -55,14 +57,12 @@ pub async fn router(settings: Settings) -> io::Result<Router> {
         settings,
         history: Arc::new(history),
         catalog,
-        form_token: Uuid::new_v4(),
         profiles: Arc::new(Mutex::new(profiles)),
         artwork: Arc::new(Mutex::new(BTreeMap::new())),
         renumber_job: Arc::new(Mutex::new(None)),
     };
     start_scheduler(&app);
-    Ok(Router::new()
-        .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
+    let protected = Router::new()
         .route("/", get(subscriptions))
         .route("/subscriptions", axum::routing::post(add_subscription))
         .route(
@@ -90,7 +90,14 @@ pub async fn router(settings: Settings) -> io::Result<Router> {
             axum::routing::post(save_youtube_key),
         )
         .route("/settings/delete", axum::routing::post(delete_profile))
-        .route("/help", get(|| async { page(HelpPage) }))
+        .route(
+            "/help",
+            get(|Extension(session): Extension<Session>| async move {
+                page(HelpPage {
+                    token: session.csrf,
+                })
+            }),
+        )
         .route(
             "/subscriptions/assign",
             axum::routing::post(assign_profiles),
@@ -101,6 +108,10 @@ pub async fn router(settings: Settings) -> io::Result<Router> {
         .route("/runs/{id}/console", get(console))
         .route("/settings/schedules", axum::routing::post(save_schedule))
         .route(
+            "/settings/schedules/time-zone",
+            axum::routing::post(save_schedule_time_zone),
+        )
+        .route(
             "/settings/schedules/delete",
             axum::routing::post(delete_schedule),
         )
@@ -108,14 +119,17 @@ pub async fn router(settings: Settings) -> io::Result<Router> {
             "/subscriptions/schedule",
             axum::routing::post(assign_schedule),
         )
-        .with_state(app))
+        .with_state(app);
+    Ok(auth
+        .protect(protected)
+        .route("/healthz", get(|| async { StatusCode::NO_CONTENT })))
 }
 
 fn start_scheduler(app: &App) {
     let profiles = Arc::downgrade(&app.profiles);
     let history = Arc::downgrade(&app.history);
     let settings = app.settings.clone();
-    let mut clock = Clock::new(Local::now());
+    let mut clock = Clock::new(Utc::now());
     let mut last_scheduled_run: Option<(Uuid, Uuid)> = None;
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -133,7 +147,7 @@ fn start_scheduler(app: &App) {
                     continue;
                 }
             };
-            let now = Local::now();
+            let now = Utc::now();
             for (id, already_queued) in clock.tick(now, &schedules) {
                 let Some(schedule) = schedules.entries.iter().find(|schedule| schedule.id == id)
                 else {
@@ -142,7 +156,7 @@ fn start_scheduler(app: &App) {
                 if !schedules
                     .assignments
                     .values()
-                    .any(|assigned| *assigned == id)
+                    .any(|assigned| assigned.contains(&id))
                 {
                     continue;
                 }
@@ -166,7 +180,7 @@ fn start_scheduler(app: &App) {
                     (false, false) => continue,
                 };
                 store.record_schedule_event(
-                    now.to_utc(),
+                    now,
                     &schedule.name,
                     ActivityStatus::Warning,
                     message,
@@ -187,7 +201,7 @@ fn start_scheduler(app: &App) {
             let mut names: Vec<_> = schedules
                 .assignments
                 .into_iter()
-                .filter(|(_, schedule_id)| *schedule_id == id)
+                .filter(|(_, schedule_ids)| schedule_ids.contains(&id))
                 .map(|(name, _)| name)
                 .collect();
             if names.is_empty() {
@@ -354,18 +368,25 @@ struct SettingsPage {
     schedules: Schedules,
     schedule_days: [&'static str; 7],
     schedule_timezone: String,
+    server_timezone: String,
+    timezone_choices: Vec<TimeZoneChoice>,
+    utc_time: String,
     youtube_publication_enabled: bool,
     youtube_key_saved: bool,
+    secret_store_enabled: bool,
     token: Uuid,
 }
 
 #[derive(Template)]
 #[template(path = "help.html")]
-struct HelpPage;
+struct HelpPage {
+    token: Uuid,
+}
 
 #[derive(Template)]
 #[template(path = "runs.html")]
 struct RunsPage {
+    token: Uuid,
     runs: Vec<Run>,
     schedule_activity: Vec<ScheduleActivity>,
     scheduled_successes: usize,
@@ -376,6 +397,8 @@ struct RunsPage {
 #[derive(Serialize, Template)]
 #[template(path = "run.html")]
 struct RunPage {
+    #[serde(skip)]
+    token: Uuid,
     run: Run,
     stdout: String,
     stderr: String,
@@ -397,7 +420,11 @@ fn internal_error(error: impl std::fmt::Display) -> Response {
         .into_response()
 }
 
-async fn subscriptions(State(app): State<App>, Query(view): Query<SubscriptionView>) -> Response {
+async fn subscriptions(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    Query(view): Query<SubscriptionView>,
+) -> Response {
     let (profiles, schedules) = match read_settings(&app).await {
         Ok(settings) => settings,
         Err(error) => return internal_error(error),
@@ -465,7 +492,7 @@ async fn subscriptions(State(app): State<App>, Query(view): Query<SubscriptionVi
         })
         .collect();
     groups.sort_by_cached_key(|group| (group.category.to_lowercase(), group.category.clone()));
-    let youtube_renumbering_enabled = match youtube_key::load(&app.settings.history_dir).await {
+    let youtube_renumbering_enabled = match youtube_key::load(&app.settings).await {
         Ok(key) => key.is_some_and(|key| !key.value.is_empty()),
         Err(error) => {
             eprintln!("Unable to load the YouTube API key: {error}");
@@ -491,7 +518,7 @@ async fn subscriptions(State(app): State<App>, Query(view): Query<SubscriptionVi
         view,
         total,
         visible,
-        token: app.form_token,
+        token: session.csrf,
         subscription_writes: app.settings.subscription_writes,
         current_year: Local::now().year(),
         youtube_renumbering_enabled,
@@ -513,9 +540,10 @@ struct NormalizePage {
 
 async fn normalize_subscriptions(
     State(app): State<App>,
+    Extension(session): Extension<Session>,
     Form(form): Form<NormalizeForm>,
 ) -> Response {
-    if !app.settings.subscription_writes || form.token != app.form_token {
+    if !app.settings.subscription_writes || form.token != session.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
     let _store = app.profiles.lock().await;
@@ -537,7 +565,7 @@ async fn normalize_subscriptions(
             Redirect::to("/").into_response()
         }
         Ok(normalization) => page(NormalizePage {
-            token: app.form_token,
+            token: session.csrf,
             normalization,
         }),
         Err(error) => (StatusCode::UNPROCESSABLE_ENTITY, error).into_response(),
@@ -559,9 +587,10 @@ struct AddSubscriptionForm {
 
 async fn add_subscription(
     State(app): State<App>,
+    Extension(session): Extension<Session>,
     Form(form): Form<AddSubscriptionForm>,
 ) -> Response {
-    if !app.settings.subscription_writes || form.token != app.form_token {
+    if !app.settings.subscription_writes || form.token != session.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
     if form.url.len() > 2048 || form.category.trim().is_empty() {
@@ -605,7 +634,7 @@ async fn add_subscription(
     match add(&app.settings, form.url, form.name, form.category, selected).await {
         Ok(name) => {
             app.catalog.invalidate();
-            match store.assign_schedule(&name, schedule) {
+            match store.assign_schedules(&name, schedule.as_slice()) {
                 Ok(_) => Redirect::to("/").into_response(),
                 Err(error) => internal_error(error),
             }
@@ -624,16 +653,17 @@ struct DeleteSubscriptionForm {
 
 async fn delete_subscription(
     State(app): State<App>,
+    Extension(session): Extension<Session>,
     Form(form): Form<DeleteSubscriptionForm>,
 ) -> Response {
-    if !app.settings.subscription_writes || form.token != app.form_token {
+    if !app.settings.subscription_writes || form.token != session.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
     let store = app.profiles.lock().await;
     match delete(&app.settings, form.subscription.clone()).await {
         Ok(()) => {
             app.catalog.invalidate();
-            match store.assign_schedule(&form.subscription, None) {
+            match store.assign_schedules(&form.subscription, &[]) {
                 Ok(_) => redirect_to_subscriptions(&form.view, None),
                 Err(error) => internal_error(error),
             }
@@ -653,9 +683,10 @@ struct RenameSubscriptionForm {
 
 async fn rename_subscription(
     State(app): State<App>,
+    Extension(session): Extension<Session>,
     Form(form): Form<RenameSubscriptionForm>,
 ) -> Response {
-    if !app.settings.subscription_writes || form.token != app.form_token {
+    if !app.settings.subscription_writes || form.token != session.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
     // Complete the YAML and database updates even if the client navigates away.
@@ -729,6 +760,7 @@ struct MediaUpdatePage {
 }
 
 struct RenumberJob {
+    session: Uuid,
     id: Uuid,
     subscription: String,
     year: u16,
@@ -739,22 +771,36 @@ struct RenumberJob {
 #[derive(Template)]
 #[template(path = "renumber_pending.html")]
 struct RenumberPendingPage {
+    token: Uuid,
     id: Uuid,
     subscription: String,
     year: u16,
 }
 
-async fn start_renumbering(app: App, form: MediaUpdateForm, year: u16) -> Response {
+async fn start_renumbering(
+    app: App,
+    session: Session,
+    form: MediaUpdateForm,
+    year: u16,
+) -> Response {
     let jobs = Arc::clone(&app.renumber_job);
     let id = Uuid::new_v4();
     let (complete, ready) = watch::channel(false);
     {
         let mut job = jobs.lock().await;
         if let Some(existing) = job.as_ref().filter(|existing| existing.result.is_none()) {
+            if existing.session != session.csrf {
+                return (
+                    StatusCode::CONFLICT,
+                    "Wait for the current media preview to finish.",
+                )
+                    .into_response();
+            }
             return Redirect::to(&format!("/subscriptions/renumbering/{}", existing.id))
                 .into_response();
         }
         *job = Some(RenumberJob {
+            session: session.csrf,
             id,
             subscription: form.subscription.clone(),
             year,
@@ -763,7 +809,7 @@ async fn start_renumbering(app: App, form: MediaUpdateForm, year: u16) -> Respon
         });
     }
     tokio::spawn(async move {
-        let response = match tokio::spawn(show_media_update(app, form)).await {
+        let response = match tokio::spawn(show_media_update(app, session, form)).await {
             Ok(response) => response,
             Err(error) => internal_error(error),
         };
@@ -783,9 +829,16 @@ async fn start_renumbering(app: App, form: MediaUpdateForm, year: u16) -> Respon
     Redirect::to(&format!("/subscriptions/renumbering/{id}")).into_response()
 }
 
-async fn renumber_status(State(app): State<App>, Path(id): Path<Uuid>) -> Response {
+async fn renumber_status(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    Path(id): Path<Uuid>,
+) -> Response {
     let jobs = app.renumber_job.lock().await;
-    let Some(job) = jobs.as_ref().filter(|job| job.id == id) else {
+    let Some(job) = jobs
+        .as_ref()
+        .filter(|job| job.id == id && job.session == session.csrf)
+    else {
         return (
             StatusCode::NOT_FOUND,
             "This renumbering result is no longer available. Start a new preview.",
@@ -796,19 +849,24 @@ async fn renumber_status(State(app): State<App>, Path(id): Path<Uuid>) -> Respon
         return (parts.status, parts.headers.clone(), body.clone()).into_response();
     }
     page(RenumberPendingPage {
+        token: session.csrf,
         id,
         subscription: job.subscription.clone(),
         year: job.year,
     })
 }
 
-async fn renumber_ready(State(app): State<App>, Path(id): Path<Uuid>) -> Response {
+async fn renumber_ready(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    Path(id): Path<Uuid>,
+) -> Response {
     let ready = app
         .renumber_job
         .lock()
         .await
         .as_ref()
-        .filter(|job| job.id == id)
+        .filter(|job| job.id == id && job.session == session.csrf)
         .map(|job| job.ready.clone());
     let Some(mut ready) = ready else {
         return StatusCode::NOT_FOUND.into_response();
@@ -823,8 +881,12 @@ async fn renumber_ready(State(app): State<App>, Path(id): Path<Uuid>) -> Respons
     (status, [(header::CACHE_CONTROL, "no-store")]).into_response()
 }
 
-async fn media_update(State(app): State<App>, Form(form): Form<MediaUpdateForm>) -> Response {
-    if form.token != app.form_token {
+async fn media_update(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    Form(form): Form<MediaUpdateForm>,
+) -> Response {
+    if form.token != session.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(year) = form.year {
@@ -851,7 +913,7 @@ async fn media_update(State(app): State<App>, Form(form): Form<MediaUpdateForm>)
     if let Some(year) = form.year
         && form.approval.as_deref() != Some("resume")
     {
-        match youtube_key::load(&app.settings.history_dir).await {
+        match youtube_key::load(&app.settings).await {
             Ok(Some(key)) if !key.value.is_empty() => {}
             Ok(_) => {
                 return (
@@ -862,15 +924,15 @@ async fn media_update(State(app): State<App>, Form(form): Form<MediaUpdateForm>)
             }
             Err(error) => return internal_error(error),
         }
-        return start_renumbering(app, form, year).await;
+        return start_renumbering(app, session, form, year).await;
     }
-    match tokio::spawn(show_media_update(app, form)).await {
+    match tokio::spawn(show_media_update(app, session, form)).await {
         Ok(response) => response,
         Err(error) => internal_error(error),
     }
 }
 
-async fn show_media_update(app: App, form: MediaUpdateForm) -> Response {
+async fn show_media_update(app: App, session: Session, form: MediaUpdateForm) -> Response {
     let store = app.profiles.lock().await;
     let Ok(_idle) = app.history.lock_idle() else {
         return (
@@ -914,7 +976,7 @@ async fn show_media_update(app: App, form: MediaUpdateForm) -> Response {
     (
         status,
         page(MediaUpdatePage {
-            token: app.form_token,
+            token: session.csrf,
             subscription: form.subscription,
             back,
             view: form.view,
@@ -959,18 +1021,131 @@ async fn read_settings(app: &App) -> rusqlite::Result<(Profiles, Schedules)> {
     Ok((store.read()?, store.schedules()?))
 }
 
+struct TimeZoneChoice {
+    name: &'static str,
+    label: String,
+    local_time: String,
+    selected: bool,
+}
+
+// Representative zones use local daylight saving rules. Where a shared
+// standard offset has a common alternative, keep that choice explicit.
+const SCHEDULE_ZONES: &[(&str, &str)] = &[
+    ("Etc/GMT+12", "International Date Line West"),
+    ("Pacific/Pago_Pago", "American Samoa, Niue"),
+    ("Pacific/Honolulu", "Honolulu, Tahiti"),
+    ("Pacific/Marquesas", "Marquesas Islands"),
+    ("America/Anchorage", "Anchorage"),
+    ("Pacific/Gambier", "Gambier Islands"),
+    ("America/Los_Angeles", "Los Angeles, Vancouver"),
+    ("Pacific/Pitcairn", "Pitcairn Islands"),
+    ("America/Denver", "Denver, Calgary"),
+    ("America/Phoenix", "Phoenix"),
+    ("America/Chicago", "Chicago, Winnipeg"),
+    ("America/Mexico_City", "Mexico City, Guatemala City"),
+    ("America/New_York", "New York, Toronto"),
+    ("America/Bogota", "Bogotá, Lima"),
+    ("America/Halifax", "Halifax"),
+    ("America/Puerto_Rico", "San Juan, Santo Domingo"),
+    ("America/St_Johns", "St. John’s"),
+    ("America/Sao_Paulo", "São Paulo, Buenos Aires"),
+    ("America/Noronha", "Fernando de Noronha"),
+    ("Atlantic/Azores", "Azores"),
+    ("Atlantic/Cape_Verde", "Cape Verde"),
+    ("UTC", "Coordinated Universal Time"),
+    ("Europe/London", "London, Dublin, Lisbon"),
+    ("Europe/Berlin", "Berlin, Paris, Rome"),
+    ("Africa/Lagos", "Lagos, Algiers, Tunis"),
+    ("Europe/Athens", "Athens, Helsinki, Bucharest"),
+    ("Africa/Johannesburg", "Johannesburg, Harare"),
+    ("Europe/Istanbul", "Istanbul, Moscow, Riyadh"),
+    ("Asia/Tehran", "Tehran"),
+    ("Asia/Dubai", "Dubai, Muscat, Baku"),
+    ("Asia/Kabul", "Kabul"),
+    ("Asia/Karachi", "Karachi, Tashkent, Malé"),
+    ("Asia/Kolkata", "Delhi, Mumbai, Colombo"),
+    ("Asia/Kathmandu", "Kathmandu"),
+    ("Asia/Dhaka", "Dhaka, Thimphu"),
+    ("Asia/Yangon", "Yangon, Cocos Islands"),
+    ("Asia/Bangkok", "Bangkok, Hanoi, Jakarta"),
+    ("Asia/Singapore", "Singapore, Beijing, Perth"),
+    ("Australia/Eucla", "Eucla"),
+    ("Asia/Tokyo", "Tokyo, Seoul, Osaka"),
+    ("Australia/Adelaide", "Adelaide"),
+    ("Australia/Darwin", "Darwin"),
+    ("Australia/Sydney", "Sydney, Melbourne"),
+    ("Australia/Brisbane", "Brisbane, Port Moresby"),
+    ("Australia/Lord_Howe", "Lord Howe Island"),
+    ("Pacific/Noumea", "Nouméa, Honiara"),
+    ("Pacific/Auckland", "Auckland, Wellington"),
+    ("Pacific/Fiji", "Fiji, Majuro"),
+    ("Pacific/Chatham", "Chatham Islands"),
+    ("Pacific/Apia", "Apia, Nukuʻalofa"),
+    ("Pacific/Kiritimati", "Kiritimati"),
+];
+
+fn schedule_time_zone_choices(
+    now: chrono::DateTime<Utc>,
+    saved: Option<chrono_tz::Tz>,
+) -> Vec<TimeZoneChoice> {
+    use chrono_tz::OffsetComponents;
+
+    let mut zones: Vec<_> = SCHEDULE_ZONES
+        .iter()
+        .map(|(name, cities)| {
+            (
+                name.parse::<chrono_tz::Tz>()
+                    .expect("built-in schedule time zone is valid"),
+                *cities,
+            )
+        })
+        .collect();
+    if let Some(saved) = saved
+        && !zones.iter().any(|(zone, _)| *zone == saved)
+    {
+        zones.push((saved, saved.name()));
+    }
+    let standard_offset = |zone: chrono_tz::Tz| now.with_timezone(&zone).offset().base_utc_offset();
+    zones.sort_by_key(|(zone, _)| standard_offset(*zone));
+    zones
+        .into_iter()
+        .map(|(zone, cities)| {
+            let offset = chrono::FixedOffset::east_opt(standard_offset(zone).num_seconds() as i32)
+                .expect("schedule offset fits in a civil time zone");
+            TimeZoneChoice {
+                name: zone.name(),
+                label: format!("UTC{offset} ({cities})"),
+                local_time: now.with_timezone(&zone).format("%H:%M").to_string(),
+                selected: saved == Some(zone),
+            }
+        })
+        .collect()
+}
+
 const SCHEDULE_DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-async fn settings_page(State(app): State<App>) -> Response {
+async fn settings_page(State(app): State<App>, Extension(session): Extension<Session>) -> Response {
     let report = app.catalog.get().await;
     let (profiles, schedules) = match read_settings(&app).await {
         Ok(settings) => settings,
         Err(error) => return internal_error(error),
     };
-    let offset = Local::now().format("UTC%:z").to_string();
-    let schedule_timezone =
+    let now = Utc::now();
+    let offset = now.with_timezone(&Local).format("UTC%:z").to_string();
+    let server_timezone =
         std::env::var("TZ").map_or(offset.clone(), |zone| format!("{zone}, {offset}"));
-    let key = match youtube_key::load(&app.settings.history_dir).await {
+    let schedule_timezone = schedules.time_zone.map_or_else(
+        || server_timezone.clone(),
+        |zone| {
+            format!(
+                "{}, {}",
+                zone.name(),
+                schedules.local_time(now).format("UTC%:z")
+            )
+        },
+    );
+    let timezone_choices = schedule_time_zone_choices(now, schedules.time_zone);
+    let key = match youtube_key::load(&app.settings).await {
         Ok(key) => key,
         Err(error) => return internal_error(error),
     };
@@ -980,9 +1155,13 @@ async fn settings_page(State(app): State<App>) -> Response {
         schedules,
         schedule_days: SCHEDULE_DAYS,
         schedule_timezone,
+        server_timezone,
+        timezone_choices,
+        utc_time: now.format("%H:%M").to_string(),
         youtube_publication_enabled: key.as_ref().is_some_and(|key| !key.value.is_empty()),
         youtube_key_saved: key.as_ref().is_some_and(|key| key.saved),
-        token: app.form_token,
+        secret_store_enabled: app.settings.secret_key_file.is_some(),
+        token: session.csrf,
     })
 }
 
@@ -993,13 +1172,23 @@ struct YoutubeKeyForm {
     remove: Option<String>,
 }
 
-async fn save_youtube_key(State(app): State<App>, Form(form): Form<YoutubeKeyForm>) -> Response {
-    if form.token != app.form_token {
+async fn save_youtube_key(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    Form(form): Form<YoutubeKeyForm>,
+) -> Response {
+    if form.token != session.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let _store = app.profiles.lock().await;
+    if app.settings.secret_key_file.is_none() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Configure the encrypted secret store to manage API keys.",
+        )
+            .into_response();
+    }
     let result = if form.remove.as_deref() == Some("yes") {
-        youtube_key::clear(&app.settings.history_dir).await
+        youtube_key::clear(&app.settings).await
     } else {
         let key = form.key.as_deref().unwrap_or_default().trim();
         if key.is_empty()
@@ -1014,7 +1203,7 @@ async fn save_youtube_key(State(app): State<App>, Form(form): Form<YoutubeKeyFor
             )
                 .into_response();
         }
-        youtube_key::save(&app.settings.history_dir, key).await
+        youtube_key::save(&app.settings, key).await
     };
     match result {
         Ok(()) => Redirect::to("/settings#youtube-numbering").into_response(),
@@ -1044,8 +1233,46 @@ struct ScheduleForm {
     sun: Option<String>,
 }
 
-async fn save_schedule(State(app): State<App>, Form(form): Form<ScheduleForm>) -> Response {
-    if form.token != app.form_token {
+#[derive(Deserialize)]
+struct ScheduleTimeZoneForm {
+    token: Uuid,
+    time_zone: String,
+}
+
+async fn save_schedule_time_zone(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    Form(form): Form<ScheduleTimeZoneForm>,
+) -> Response {
+    if form.token != session.csrf {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let zone = if form.time_zone.is_empty() {
+        None
+    } else {
+        match form.time_zone.parse::<chrono_tz::Tz>() {
+            Ok(zone) => Some(zone),
+            Err(_) => {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Choose a valid time zone.",
+                )
+                    .into_response();
+            }
+        }
+    };
+    match app.profiles.lock().await.save_schedule_time_zone(zone) {
+        Ok(()) => Redirect::to("/settings#schedules").into_response(),
+        Err(error) => internal_error(error),
+    }
+}
+
+async fn save_schedule(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    Form(form): Form<ScheduleForm>,
+) -> Response {
+    if form.token != session.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
     let name = form.name.trim();
@@ -1100,8 +1327,12 @@ struct DeleteScheduleForm {
     id: Uuid,
 }
 
-async fn delete_schedule(State(app): State<App>, Form(form): Form<DeleteScheduleForm>) -> Response {
-    if form.token != app.form_token {
+async fn delete_schedule(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    Form(form): Form<DeleteScheduleForm>,
+) -> Response {
+    if form.token != session.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
     match app.profiles.lock().await.delete_schedule(form.id) {
@@ -1115,8 +1346,6 @@ async fn delete_schedule(State(app): State<App>, Form(form): Form<DeleteSchedule
 struct AssignScheduleForm {
     token: Uuid,
     subscription: String,
-    #[serde(default)]
-    schedule: String,
     #[serde(default)]
     view: String,
 }
@@ -1133,8 +1362,15 @@ fn schedule_id(value: &str, schedules: &Schedules) -> Result<Option<Uuid>, &'sta
         .ok_or("Choose an existing schedule.")
 }
 
-async fn assign_schedule(State(app): State<App>, Form(form): Form<AssignScheduleForm>) -> Response {
-    if form.token != app.form_token {
+async fn assign_schedule(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    RawForm(body): RawForm,
+) -> Response {
+    let Ok(form) = serde_urlencoded::from_bytes::<AssignScheduleForm>(&body) else {
+        return (StatusCode::BAD_REQUEST, "Invalid schedule form.").into_response();
+    };
+    if form.token != session.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
     let store = app.profiles.lock().await;
@@ -1142,11 +1378,18 @@ async fn assign_schedule(State(app): State<App>, Form(form): Form<AssignSchedule
         Ok(schedules) => schedules,
         Err(error) => return internal_error(error),
     };
-    let schedule = match schedule_id(&form.schedule, &schedules) {
-        Ok(id) => id,
-        Err(error) => return (StatusCode::UNPROCESSABLE_ENTITY, error).into_response(),
+    let Ok(fields) = serde_urlencoded::from_bytes::<Vec<(String, String)>>(&body) else {
+        return (StatusCode::BAD_REQUEST, "Invalid schedule form.").into_response();
     };
-    let report = inspect(&app.settings).await;
+    let mut selected = Vec::new();
+    for (_, value) in fields.iter().filter(|(name, _)| name == "schedule") {
+        match schedule_id(value, &schedules) {
+            Ok(Some(id)) if !selected.contains(&id) => selected.push(id),
+            Ok(_) => {}
+            Err(error) => return (StatusCode::UNPROCESSABLE_ENTITY, error).into_response(),
+        }
+    }
+    let report = app.catalog.get().await;
     if report.status != "Valid"
         || !report
             .entries
@@ -1159,7 +1402,7 @@ async fn assign_schedule(State(app): State<App>, Form(form): Form<AssignSchedule
         )
             .into_response();
     }
-    match store.assign_schedule(&form.subscription, schedule) {
+    match store.assign_schedules(&form.subscription, &selected) {
         Ok(_) => redirect_to_subscriptions(&form.view, Some(&form.subscription)),
         Err(error) => internal_error(error),
     }
@@ -1174,8 +1417,12 @@ struct ProfileForm {
     previous: Option<String>,
 }
 
-async fn save_profile(State(app): State<App>, Form(form): Form<ProfileForm>) -> Response {
-    if form.token != app.form_token {
+async fn save_profile(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    Form(form): Form<ProfileForm>,
+) -> Response {
+    if form.token != session.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
     let name = form.name.trim();
@@ -1203,8 +1450,12 @@ struct DeleteProfileForm {
     name: String,
 }
 
-async fn delete_profile(State(app): State<App>, Form(form): Form<DeleteProfileForm>) -> Response {
-    if form.token != app.form_token {
+async fn delete_profile(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    Form(form): Form<DeleteProfileForm>,
+) -> Response {
+    if form.token != session.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
     let store = app.profiles.lock().await;
@@ -1237,8 +1488,12 @@ struct AssignmentForm {
     view: String,
 }
 
-async fn assign_profiles(State(app): State<App>, Form(form): Form<AssignmentForm>) -> Response {
-    if form.token != app.form_token {
+async fn assign_profiles(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    Form(form): Form<AssignmentForm>,
+) -> Response {
+    if form.token != session.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
     let store = app.profiles.lock().await;
@@ -1283,7 +1538,7 @@ async fn assign_profiles(State(app): State<App>, Form(form): Form<AssignmentForm
     redirect_to_subscriptions(&form.view, Some(&form.subscription))
 }
 
-async fn runs(State(app): State<App>) -> Response {
+async fn runs(State(app): State<App>, Extension(session): Extension<Session>) -> Response {
     let runs = match app.history.list().await {
         Ok(runs) => runs,
         Err(error) => return internal_error(error),
@@ -1322,6 +1577,7 @@ async fn runs(State(app): State<App>) -> Response {
             .count()
     };
     page(RunsPage {
+        token: session.csrf,
         scheduled_successes: count(ActivityStatus::Successful),
         scheduled_failures: count(ActivityStatus::Failed),
         schedule_warnings: count(ActivityStatus::Warning),
@@ -1330,12 +1586,16 @@ async fn runs(State(app): State<App>) -> Response {
     })
 }
 
-async fn run(State(app): State<App>, Path(id): Path<Uuid>) -> Response {
-    run_response(&app.history, id, page).await
+async fn run(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    Path(id): Path<Uuid>,
+) -> Response {
+    run_response(&app.history, id, session.csrf, page).await
 }
 
 async fn console(State(app): State<App>, Path(id): Path<Uuid>) -> Response {
-    run_response(&app.history, id, |snapshot| {
+    run_response(&app.history, id, Uuid::nil(), |snapshot| {
         ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response()
     })
     .await
@@ -1344,12 +1604,14 @@ async fn console(State(app): State<App>, Path(id): Path<Uuid>) -> Response {
 async fn run_response(
     history: &History,
     id: Uuid,
+    token: Uuid,
     render: impl FnOnce(RunPage) -> Response,
 ) -> Response {
     let snapshot = async {
         let run = history.get(id).await?;
         let (stdout, stderr) = history.logs(id).await?;
         Ok::<_, io::Error>(RunPage {
+            token,
             run,
             stdout,
             stderr,
@@ -1385,11 +1647,15 @@ enum RunScope {
     Filtered,
 }
 
-async fn start(State(app): State<App>, RawForm(body): RawForm) -> Response {
+async fn start(
+    State(app): State<App>,
+    Extension(session): Extension<Session>,
+    RawForm(body): RawForm,
+) -> Response {
     let Ok(form) = serde_urlencoded::from_bytes::<RunForm>(&body) else {
         return (StatusCode::BAD_REQUEST, "Invalid run form.").into_response();
     };
-    if form.token != app.form_token {
+    if form.token != session.csrf {
         return (
             StatusCode::FORBIDDEN,
             "Reload the subscriptions page and try again.",

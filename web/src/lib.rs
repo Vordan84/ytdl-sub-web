@@ -1,5 +1,6 @@
 pub mod app;
 mod artwork;
+pub mod auth;
 mod catalog;
 mod episode_numbers;
 mod media_files;
@@ -8,6 +9,7 @@ mod profiles;
 mod publications;
 mod runs;
 mod schedules;
+mod secret_store;
 mod subscriptions;
 mod youtube_key;
 
@@ -19,6 +21,7 @@ pub struct Settings {
     pub subscriptions: PathBuf,
     pub config: Option<PathBuf>,
     pub history_dir: PathBuf,
+    pub secret_key_file: Option<PathBuf>,
     pub executable: PathBuf,
     pub python: PathBuf,
     pub subscription_writes: bool,
@@ -33,6 +36,9 @@ impl Settings {
                 .filter(|value| !value.is_empty())
                 .map(|value| work_dir.join(value)),
             history_dir: work_dir.join(path_env("YTDL_WEB_HISTORY_DIR", ".history")),
+            secret_key_file: env::var_os("YTDL_WEB_SECRETS_KEY_FILE")
+                .filter(|value| !value.is_empty())
+                .map(|value| work_dir.join(value)),
             executable: command_path("YTDL_WEB_EXECUTABLE", "ytdl-sub")?,
             python: command_path("YTDL_WEB_PYTHON", "python3")?,
             subscription_writes: env::var("YTDL_WEB_ALLOW_SUBSCRIPTION_WRITES").as_deref()

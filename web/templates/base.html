@@ -7,7 +7,7 @@
   <style>
     :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
     body { max-width: 84rem; margin: 2rem auto; padding: 0 1rem; }
-    nav { display: flex; gap: 1.25rem; padding-bottom: .8rem; border-bottom: 1px solid GrayText; }
+    nav { display: flex; align-items: center; flex-wrap: wrap; gap: 1.25rem; padding-bottom: .8rem; border-bottom: 1px solid GrayText; }
     pre { background: ButtonFace; padding: 1rem; overflow: auto; border-radius: .35rem; }
     button { font: inherit; padding: .45rem .8rem; cursor: pointer; }
     .subscription-status { display: flex; align-items: baseline; gap: .5rem; white-space: nowrap; }
@@ -20,6 +20,15 @@
     .subscription-source { display: inline-flex; align-items: center; gap: .5rem; min-width: 0; flex: 1 1 auto; }
     .subscription-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .subscription-entry { border-top: 1px solid GrayText; padding: .35rem 0; }
+    [data-entry-details] { margin: .8rem .25rem .55rem; }
+    .subscription-detail-section { padding-block: .65rem; border-top: 1px solid GrayText; }
+    .subscription-detail-section h4 { margin: 0 0 .5rem; }
+    .subscription-detail-section > :last-child { margin-bottom: 0; }
+    .subscription-detail-section > form + form { margin-top: .65rem; }
+    .subscription-paths { overflow-wrap: anywhere; margin-bottom: 0; }
+    .subscription-schedules { display: flex; flex-wrap: wrap; gap: .45rem 1rem; padding: .45rem .7rem .6rem; }
+    .subscription-detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; margin-top: .55rem; }
+    .subscription-inherited { margin-top: .55rem; }
     .subscription-row { display: flex; align-items: center; gap: .45rem; min-width: 0; }
     .subscription-row button { flex: none; padding: .25rem .5rem; }
     .subscription-archive { color: GrayText; white-space: nowrap; font-size: .875rem; }
@@ -65,12 +74,18 @@
   </style>
 </head>
 <body>
+  {% block nav %}
   <nav aria-label="Main">
     <a href="/">Subscriptions</a>
     <a href="/settings">Settings</a>
     <a href="/runs">Run history</a>
     <a href="/help">Help</a>
+    <form method="post" action="/logout">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button type="submit">Sign out</button>
+    </form>
   </nav>
+  {% endblock %}
   <main>{% block content %}{% endblock %}</main>
 </body>
 </html>

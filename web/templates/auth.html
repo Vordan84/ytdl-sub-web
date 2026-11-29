@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{% if setup %}Create admin account{% else %}Sign in{% endif %}{% endblock %}
+{% block nav %}{% endblock %}
+{% block content %}
+<h1>{% if setup %}Create admin account{% else %}Sign in{% endif %}</h1>
+{% if !error.is_empty() %}<p role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="{% if setup %}/setup{% else %}/login{% endif %}">
+  <input type="hidden" name="token" value="{{ token }}">
+  <p><label>Username <input name="username" autocomplete="username" maxlength="128" required autofocus></label></p>
+  <p><label>Password <input name="password" type="password" autocomplete="{% if setup %}new-password{% else %}current-password{% endif %}" maxlength="1024" {% if setup %}minlength="12"{% endif %} required></label></p>
+  {% if setup %}
+  <p><label>Confirm password <input name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label></p>
+  {% endif %}
+  <button type="submit">{% if setup %}Create account{% else %}Sign in{% endif %}</button>
+</form>
+{% if !setup %}<p><a href="/password-recovery">Forgot password?</a></p>{% endif %}
+{% endblock %}

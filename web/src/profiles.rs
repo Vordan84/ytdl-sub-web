@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
@@ -108,7 +108,7 @@ impl ProfileStore {
             .map_err(io::Error::other)?;
         match version {
             0 => Self::initialize(&mut connection, directory)?,
-            1..=4 => {}
+            1..=6 => {}
             _ => return Err(io::Error::other("Unsupported profile database version")),
         }
         if version < 2 {
@@ -158,6 +158,35 @@ impl ProfileStore {
                     PRIMARY KEY (kind, settings)
                 );
                 PRAGMA user_version = 4;",
+                )
+                .map_err(io::Error::other)?;
+            transaction.commit().map_err(io::Error::other)?;
+        }
+        if version < 5 {
+            let transaction = connection.transaction().map_err(io::Error::other)?;
+            transaction.execute_batch(
+                "CREATE TABLE schedule_assignments_v5 (
+                    subscription TEXT NOT NULL,
+                    schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+                    PRIMARY KEY (subscription, schedule_id)
+                );
+                INSERT INTO schedule_assignments_v5 SELECT subscription, schedule_id FROM schedule_assignments;
+                DROP TABLE schedule_assignments;
+                ALTER TABLE schedule_assignments_v5 RENAME TO schedule_assignments;
+                CREATE INDEX schedule_assignments_schedule ON schedule_assignments(schedule_id);
+                PRAGMA user_version = 5;"
+            ).map_err(io::Error::other)?;
+            transaction.commit().map_err(io::Error::other)?;
+        }
+        if version < 6 {
+            let transaction = connection.transaction().map_err(io::Error::other)?;
+            transaction
+                .execute_batch(
+                    "CREATE TABLE scheduler_settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    time_zone TEXT NOT NULL
+                );
+                PRAGMA user_version = 6;",
                 )
                 .map_err(io::Error::other)?;
             transaction.commit().map_err(io::Error::other)?;
@@ -294,7 +323,21 @@ impl ProfileStore {
     }
 
     pub fn schedules(&self) -> rusqlite::Result<Schedules> {
-        let mut schedules = Schedules::default();
+        let saved: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT time_zone FROM scheduler_settings WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let time_zone = saved
+            .map(|name| name.parse().map_err(|_| rusqlite::Error::InvalidQuery))
+            .transpose()?;
+        let mut schedules = Schedules {
+            time_zone,
+            ..Schedules::default()
+        };
         let mut query = self
             .connection
             .prepare("SELECT id, name, time, days FROM schedules ORDER BY name")?;
@@ -325,11 +368,15 @@ impl ProfileStore {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })? {
             let (subscription, id) = row?;
-            schedules.assignments.insert(
-                subscription,
-                id.parse()
-                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
-            );
+            schedules
+                .assignments
+                .entry(subscription)
+                .or_default()
+                .insert(
+                    id.parse().map_err(|error| {
+                        rusqlite::Error::ToSqlConversionFailure(Box::new(error))
+                    })?,
+                );
         }
         Ok(schedules)
     }
@@ -389,6 +436,20 @@ impl ProfileStore {
             .collect()
     }
 
+    pub fn save_schedule_time_zone(&self, zone: Option<chrono_tz::Tz>) -> rusqlite::Result<()> {
+        match zone {
+            Some(zone) => self.connection.execute(
+                "INSERT INTO scheduler_settings VALUES (1, ?)
+                 ON CONFLICT(id) DO UPDATE SET time_zone = excluded.time_zone",
+                [zone.name()],
+            )?,
+            None => self
+                .connection
+                .execute("DELETE FROM scheduler_settings WHERE id = 1", [])?,
+        };
+        Ok(())
+    }
+
     pub fn save_schedule(&self, schedule: &Schedule, new: bool) -> rusqlite::Result<usize> {
         let sql = if new {
             "INSERT INTO schedules (id, name, time, days) VALUES (?1, ?2, ?3, ?4)"
@@ -411,19 +472,19 @@ impl ProfileStore {
             .execute("DELETE FROM schedules WHERE id = ?1", [id.to_string()])
     }
 
-    pub fn assign_schedule(&self, name: &str, id: Option<Uuid>) -> rusqlite::Result<usize> {
-        if let Some(id) = id {
-            self.connection.execute(
-                "INSERT INTO schedule_assignments (subscription, schedule_id) VALUES (?1, ?2)
-                 ON CONFLICT(subscription) DO UPDATE SET schedule_id = excluded.schedule_id",
+    pub fn assign_schedules(&self, name: &str, ids: &[Uuid]) -> rusqlite::Result<()> {
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute(
+            "DELETE FROM schedule_assignments WHERE subscription = ?1",
+            [name],
+        )?;
+        for id in ids {
+            transaction.execute(
+                "INSERT INTO schedule_assignments (subscription, schedule_id) VALUES (?1, ?2)",
                 rusqlite::params![name, id.to_string()],
-            )
-        } else {
-            self.connection.execute(
-                "DELETE FROM schedule_assignments WHERE subscription = ?1",
-                [name],
-            )
+            )?;
         }
+        transaction.commit()
     }
 
     pub async fn rename_subscription(
@@ -532,6 +593,57 @@ mod tests {
                 .input
                 .contains_key("Max 1080p (2)")
         );
+    }
+
+    #[test]
+    fn version_four_schedule_assignments_survive_the_multi_schedule_migration() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ProfileStore::open(directory.path()).unwrap();
+        let first = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+        for (id, name) in [(first, "Early"), (second, "Late")] {
+            store
+                .save_schedule(
+                    &super::Schedule {
+                        id,
+                        name: name.to_owned(),
+                        time: "09:00".parse().unwrap(),
+                        days: 127,
+                    },
+                    true,
+                )
+                .unwrap();
+        }
+        store
+            .connection
+            .execute_batch(
+                "
+            DROP TABLE scheduler_settings;
+            DROP TABLE schedule_assignments;
+            CREATE TABLE schedule_assignments (
+                subscription TEXT PRIMARY KEY NOT NULL,
+                schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE
+            );
+            PRAGMA user_version = 4;
+        ",
+            )
+            .unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO schedule_assignments VALUES ('Channel', ?)",
+                [first.to_string()],
+            )
+            .unwrap();
+        drop(store);
+        let store = ProfileStore::open(directory.path()).unwrap();
+        assert!(store.schedules().unwrap().selected("Channel", &first));
+        store.assign_schedules("Channel", &[first, second]).unwrap();
+        assert!(store.schedules().unwrap().selected("Channel", &second));
+        store.delete_schedule(first).unwrap();
+        let schedules = store.schedules().unwrap();
+        assert!(!schedules.selected("Channel", &first));
+        assert!(schedules.selected("Channel", &second));
     }
 
     #[test]

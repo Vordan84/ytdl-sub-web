@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="950" viewBox="0 0 1440 950" role="img" aria-labelledby="title desc">
+<title id="title">ytdl-sub Web architecture and storage</title>
+<desc id="desc">The browser accesses the Rust app over HTTP or HTTPS. Rust uses Python for ytdl-sub configuration and Shorts, runs the downloader, and manages four SQLite databases. Deployment mounts separate configuration, media, history, and master-key storage.</desc>
+<defs><marker id="tip" markerWidth="8" markerHeight="8" viewBox="0 0 10 10" refX="9" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#526b86"/></marker></defs>
+<rect x="0" y="0" width="1440" height="950" rx="0" fill="#f6f8fc" stroke="none"/>
+<text x="34" y="53" fill="#182f4e" font-family="system-ui, sans-serif" font-size="32" font-weight="650">ytdl-sub Web architecture</text>
+<text x="35" y="82" fill="#182f4e" font-family="system-ui, sans-serif" font-size="17" font-weight="400">Request flow, persistent data, and Docker mount boundaries</text>
+<rect x="235" y="112" width="536" height="620" rx="14" fill="#e9f1fe" stroke="#b8c9e9"/>
+<text x="255" y="146" fill="#182f4e" font-family="system-ui, sans-serif" font-size="19" font-weight="650">Web container</text>
+<rect x="822" y="112" width="584" height="440" rx="14" fill="#e8f5ef" stroke="#b9ddd1"/>
+<text x="843" y="146" fill="#182f4e" font-family="system-ui, sans-serif" font-size="19" font-weight="650">Web history mount · /history</text>
+<rect x="822" y="573" width="584" height="159" rx="14" fill="#f0edf9" stroke="#cec5e7"/>
+<text x="843" y="604" fill="#182f4e" font-family="system-ui, sans-serif" font-size="19" font-weight="650">Configuration and media mounts</text>
+<path d="M193 214H255" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M490 270V300H362V357" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M517 270V300H644V357" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M644 437V485" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M751 542H763V767H688V789" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M470 415H490V524H536" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M255 247H217V754H133V789" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M751 209H841" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M751 228H805V348H841" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M751 246H789V464H841" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M751 262H773V644H841" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M751 408H783V676H841" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M751 422H780V724H1148V713" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M490 270V324H757V748H1208V713" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M1256 713V789" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" marker-end="url(#tip)"/>
+<path d="M536 800V753H795V188H751" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" stroke-dasharray="5 5" marker-end="url(#tip)"/>
+<rect x="28" y="178" width="165" height="72" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="43" y="203" fill="#182f4e" font-family="system-ui, sans-serif" font-size="16" font-weight="650">Browser</text>
+<text x="43" y="225" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">HTTP or HTTPS</text>
+<rect x="255" y="170" width="496" height="100" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="270" y="195" fill="#182f4e" font-family="system-ui, sans-serif" font-size="16" font-weight="650">Rust / Axum</text>
+<text x="270" y="217" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Login and terminal-code recovery · subscriptions · scheduler</text>
+<text x="270" y="236" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Run history · encrypted secrets · YouTube publication lookup</text>
+<text x="270" y="255" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Episode numbering · archive moves · NFO generation</text>
+<rect x="255" y="357" width="215" height="80" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="270" y="382" fill="#182f4e" font-family="system-ui, sans-serif" font-size="16" font-weight="650">Python adapter</text>
+<text x="270" y="404" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">ytdl-sub preset resolution</text>
+<text x="270" y="423" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">YAML checks and Shorts</text>
+<rect x="536" y="357" width="215" height="80" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="551" y="382" fill="#182f4e" font-family="system-ui, sans-serif" font-size="16" font-weight="650">ytdl-sub CLI</text>
+<text x="551" y="404" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Download and dry run</text>
+<rect x="536" y="485" width="215" height="78" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="551" y="510" fill="#182f4e" font-family="system-ui, sans-serif" font-size="16" font-weight="650">yt-dlp</text>
+<text x="551" y="532" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">YouTube downloads</text>
+<rect x="255" y="614" width="496" height="89" rx="14" fill="#f7faff" stroke="#b8c9dc"/>
+<text x="270" y="639" fill="#182f4e" font-family="system-ui, sans-serif" font-size="16" font-weight="650">In memory</text>
+<text x="270" y="661" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Catalog and artwork lookup · pending schedule queue</text>
+<text x="270" y="680" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Current renumber preview · login rate limits</text>
+<rect x="841" y="172" width="265" height="93" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="856" y="197" fill="#182f4e" font-family="ui-monospace, monospace" font-size="16" font-weight="650">auth.sqlite3</text>
+<text x="856" y="219" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Admin password hash</text>
+<text x="856" y="238" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Session and recovery digests</text>
+<rect x="1121" y="172" width="265" height="93" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="1136" y="197" fill="#182f4e" font-family="ui-monospace, monospace" font-size="16" font-weight="650">secrets.sqlite3</text>
+<text x="1136" y="219" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">AES-256-GCM encrypted values</text>
+<text x="1136" y="238" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">YouTube Data API key</text>
+<rect x="841" y="294" width="265" height="93" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="856" y="319" fill="#182f4e" font-family="ui-monospace, monospace" font-size="16" font-weight="650">profiles.sqlite3</text>
+<text x="856" y="341" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Profiles, assignments, schedules</text>
+<text x="856" y="360" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Schedule events and import tracking</text>
+<rect x="1121" y="294" width="265" height="93" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="1136" y="319" fill="#182f4e" font-family="ui-monospace, monospace" font-size="16" font-weight="650">episode-numbers.sqlite3</text>
+<text x="1136" y="341" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Episode numbers and export state</text>
+<text x="1136" y="360" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Cached publications and Shorts IDs</text>
+<rect x="841" y="419" width="545" height="93" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="856" y="444" fill="#182f4e" font-family="ui-monospace, monospace" font-size="16" font-weight="650">/history/&lt;run UUID&gt;/</text>
+<text x="856" y="466" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">run.json · stdout.log · stderr.log</text>
+<text x="856" y="485" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Temporary selected-subscription YAML for scoped runs</text>
+<rect x="841" y="619" width="266" height="94" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="856" y="644" fill="#182f4e" font-family="ui-monospace, monospace" font-size="16" font-weight="650">/work and YAML inputs</text>
+<text x="856" y="666" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">subscriptions.yaml · config.yaml</text>
+<text x="856" y="685" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Production inputs are read-only</text>
+<rect x="1117" y="619" width="269" height="94" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="1132" y="644" fill="#182f4e" font-family="ui-monospace, monospace" font-size="16" font-weight="650">/media</text>
+<text x="1132" y="666" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Videos, artwork, XML NFOs</text>
+<text x="1132" y="685" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">JSON archives and move journals</text>
+<rect x="28" y="789" width="210" height="105" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="43" y="814" fill="#182f4e" font-family="system-ui, sans-serif" font-size="16" font-weight="650">YouTube Data API</text>
+<text x="43" y="836" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Publication lookup</text>
+<text x="43" y="855" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Uses the decrypted API key</text>
+<rect x="361" y="800" width="218" height="92" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="376" y="825" fill="#182f4e" font-family="system-ui, sans-serif" font-size="16" font-weight="650">secret-key volume</text>
+<text x="376" y="847" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">master-key · hex text</text>
+<text x="376" y="866" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Mounted read-only by web</text>
+<rect x="620" y="789" width="218" height="105" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="635" y="814" fill="#182f4e" font-family="system-ui, sans-serif" font-size="16" font-weight="650">YouTube</text>
+<text x="635" y="836" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Videos and metadata</text>
+<rect x="860" y="789" width="247" height="105" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="875" y="814" fill="#182f4e" font-family="system-ui, sans-serif" font-size="16" font-weight="650">Compose secret initializer</text>
+<text x="875" y="836" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Generates the key on first boot</text>
+<text x="875" y="855" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Manual key file is an option</text>
+<rect x="1117" y="789" width="269" height="105" rx="14" fill="#fff" stroke="#b8c9dc"/>
+<text x="1132" y="814" fill="#182f4e" font-family="system-ui, sans-serif" font-size="16" font-weight="650">Plex and Jellyfin</text>
+<text x="1132" y="836" fill="#182f4e" font-family="system-ui, sans-serif" font-size="14" font-weight="400">Read the mounted media library</text>
+<path d="M976 894V913H466V892" fill="none" stroke="#526b86" stroke-width="2.25" stroke-linejoin="round" stroke-dasharray="5 5" marker-end="url(#tip)"/>
+<text x="35" y="927" fill="#415c78" font-family="system-ui, sans-serif" font-size="14" font-weight="400">See STORAGE.md for file formats, table contents, development paths, and backup boundaries.</text>
+</svg>

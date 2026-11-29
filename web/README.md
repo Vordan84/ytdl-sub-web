@@ -2,6 +2,8 @@
 
 A self-hosted Axum frontend for reading an existing subscriptions file, checking it with ytdl-sub, and starting a manual run. The subscriptions page shows the raw YAML and the first diagnostic from the installed ytdl-sub version. Each run uses the existing CLI and can download, update, or delete media according to the configured subscriptions.
 
+[Architecture diagram](architecture-current.svg) · [Data storage reference](STORAGE.md)
+
 The subscriptions page shows sources, inherited input and output settings, and the number of entries in each download archive. YouTube subscriptions show the channel artwork saved by ytdl-sub, with an initial when artwork is unavailable. Use the **Selection** toggle to choose **All**, **Selected**, or **Filtered**, then click the download icon. The run form defaults to **Dry run**. It can contact sources and use cookies to fetch metadata, while skipping media downloads. Run history records the selected mode and names.
 
 Use the filter control above the list to narrow the loaded subscriptions by category or by a saved input or output profile. Categories come from the first ytdl-sub group label. Profile filters use an explicit assignment when present and also match inherited settings that produced an imported profile. **Select all visible** checks the current list, and a category checkbox checks its visible subscriptions. Under **Get**, **Run selected** uses checked rows, **Run filtered** uses the active filter, and **Run all** uses the full file. Open **Settings** to inspect the subscription file's read-only `__preset__` block.
@@ -24,13 +26,57 @@ The frontend stores definitions and assignments in `profiles.sqlite3` in the web
 
 Selected runs and runs with profile overrides use a temporary YAML file validated with the installed ytdl-sub loader. Cron reads the original YAML. The CLI identifies an archive by its output directory and archive name, so test profile changes that affect paths or retention with a dry run before a regular run.
 
-In **Settings → Schedules**, create a schedule by choosing a time and days of the week. Assign one schedule in the subscription's **Add** or **Edit** controls. **No schedule** leaves a subscription available for manual runs. Deleting a schedule clears its assignments. The app stores schedules and assignments in `profiles.sqlite3` and labels scheduled downloads in run history.
+In **Settings → Schedules**, create a schedule by choosing a time and days of the week. Choose an initial schedule in **Add**, or select any number of schedules in the subscription’s **Edit → Schedules** section. Leaving all schedules unchecked makes the subscription manual-only. Each assigned schedule runs independently. Deleting a schedule removes only its own assignments. The app stores schedules and assignments in `profiles.sqlite3` and labels scheduled downloads in run history.
 
-Schedules use the server's time zone. Compose defaults to UTC. For example, use `WEB_TIMEZONE=Europe/Berlin web/dev up` for the local preview, or set `WEB_TIMEZONE=Europe/Berlin` in the NAS Compose environment before recreating the container. When a schedule becomes due during another run, it waits in memory. Missed times during downtime are skipped and the queue is cleared on restart. **Run history → Scheduled downloads** shows the last seven days of successful and failed runs and warns when a schedule comes due while its previous run is active or already waiting.
+Choose a time zone at the top of **Settings → Schedules**. The dropdown groups representative cities by standard UTC offset and shows their current local times. The saved choice applies to all schedules immediately and follows daylight saving rules. **Server default** uses the container's time zone, which Compose sets to UTC unless you provide `WEB_TIMEZONE`. Changing the selection does not start a run for the current minute or catch up on missed runs. When a schedule becomes due during another run, it waits in memory. Missed times during downtime are skipped and the queue is cleared on restart. **Run history → Scheduled downloads** shows the last seven days of successful and failed runs and warns when a schedule comes due while its previous run is active or already waiting.
 
 Run history lives in its own directory. Each run stores UTC timestamps, the exit code or terminating signal, and separate stdout and stderr files. The console updates every two seconds while a run is active and shows up to the final 128 KiB of each stream. Completed runs persist across restarts. A run that was still active at shutdown is marked interrupted when the server starts again. The server accepts one active run per history directory. History files accumulate until the operator removes them.
 
-The frontend has no login and displays configuration and log contents. Keep it on loopback or put it behind an authenticated reverse proxy before granting other hosts access.
+On a fresh install, open the frontend and create the first admin with a username and password. Complete setup on your trusted network before making the instance reachable from elsewhere. The first account closes setup. The app stores the password as an Argon2id hash and keeps active browser sessions in `auth.sqlite3` under the history directory. Sessions expire after 12 hours or on sign-out.
+
+For a NAS deployment, serve the frontend through an HTTPS reverse proxy and leave the cookie defaults enabled. The loopback-only development Compose file enables HTTP cookies. You can also set `YTDL_WEB_INSECURE_HTTP=1` explicitly for a loopback smoke test.
+
+### Password recovery
+
+Open **Forgot password?** on the sign-in page. From the deployment checkout, run the following with the same Compose configuration as the running container.
+
+```sh
+docker compose -f web/compose.yaml exec -T web ytdl-sub-web create-recovery-code
+```
+
+For the local preview, run `web/dev recovery-code`. Paste the code printed to your terminal and choose a new password. The code expires after 15 minutes, and generating another code replaces it. The app stores a hash of the code and consumes it when the reset succeeds. All existing sessions are revoked when the password changes.
+
+You can also reset the password directly from the terminal.
+
+```bash
+read -r -s -p 'New admin password: ' new_password
+printf '\n'
+printf '%s\n' "$new_password" | docker compose -f web/compose.yaml exec -T web ytdl-sub-web reset-admin-password
+unset new_password
+```
+
+## Encrypted secret store
+
+The app encrypts saved secrets in `secrets.sqlite3` under the web history directory. The Docker development launcher generates a separate master key for each preview mode outside the history directory. The API key form remains under **Settings → General → YouTube episode numbering**.
+
+For a NAS deployment, the standard Compose file creates a random master key on the first start and stores it in the project’s `secret-key` Docker volume. The initializer writes it with mode `0600`, and the web service mounts the volume read-only. Use the same Compose project name on subsequent starts to reuse its volume.
+
+```sh
+docker compose -f web/compose.yaml up --build -d
+```
+
+Keep a protected backup of the key volume separate from the web history backup. Restoring `secrets.sqlite3` requires the corresponding master key. If the encrypted database exists and its master key is missing, startup stops and asks for the original key. Ordinary container recreation keeps the volume. Removing the volume, including with `docker compose down -v`, removes its master key.
+
+To supply an existing master key instead, set `WEB_SECRETS_KEY_FILE` to its path on the host and use the override. Keep the file outside the history directory and make it readable by `WEB_UID`.
+
+```sh
+export WEB_SECRETS_KEY_FILE=/path/to/private/ytdl-master-key
+docker compose -f web/compose.yaml -f web/compose.secrets.yaml up --build -d
+```
+
+For a native service or a custom container configuration, set `YTDL_WEB_SECRETS_KEY_FILE` to the readable key file inside that environment. The file contains 32 random bytes encoded as 64 hexadecimal characters, as produced by `openssl rand -hex 32`.
+
+On startup with a master key, the app imports an existing `.youtube-api-key` file, verifies the encrypted copy, and removes the plaintext file. If the keys differ, it keeps both and reports the conflict. Existing backups may still contain the old plaintext file. An operator-supplied `YTDL_WEB_YOUTUBE_API_KEY` remains a fallback. To move that key into the store, save it in Settings and remove it from the deployment environment.
 
 ## Rust and Python boundary
 
@@ -80,17 +126,19 @@ Start a server with a malformed test file so you can exercise the live CLI witho
 ```sh
 mkdir -p web/smoke/local
 printf 'bad: [\n' > web/smoke/local/subscriptions.yaml
+YTDL_WEB_INSECURE_HTTP=1 \
 YTDL_WEB_WORK_DIR="$PWD/web/smoke/local" \
 YTDL_WEB_PYTHON="$PWD/web/.venv/bin/python" \
 YTDL_WEB_EXECUTABLE="$PWD/web/.venv/bin/ytdl-sub" \
   cargo run --locked --manifest-path web/Cargo.toml
 ```
 
-Open <http://127.0.0.1:8080>. The page should show a YAML error and let you expand the raw file. Keep **Dry run** and **All** selected, then click the download icon. The run page should show a nonzero exit code and captured output. Stop and restart the server with the same command, then check **Run history** for the saved result.
+Open <http://127.0.0.1:8080> and create the admin if this is the first start. The subscriptions page should show a YAML error and let you expand the raw file. Keep **Dry run** and **All** selected, then click the download icon. The run page should show a nonzero exit code and captured output. Stop and restart the server with the same command, then check **Run history** for the saved result.
 
 | Variable | Default |
 | --- | --- |
 | `YTDL_WEB_BIND` | `127.0.0.1:8080` |
+| `YTDL_WEB_INSECURE_HTTP` | Unset. Set to `1` for loopback HTTP testing. |
 | `YTDL_WEB_WORK_DIR` | Launch directory. Also the subprocess working directory. |
 | `YTDL_WEB_SUBSCRIPTIONS` | `subscriptions.yaml` |
 | `YTDL_WEB_CONFIG` | When unset, use `config.yaml` if present, then ytdl-sub defaults. |
@@ -107,11 +155,14 @@ Run from the repository root on an amd64 or arm64 host with Docker Engine and Co
 
 ```sh
 set -eu
-export WEB_WORK_DIR="$PWD/web/smoke/docker/work"
-export WEB_HISTORY_DIR="$PWD/web/smoke/docker/history"
-export WEB_MEDIA_DIR="$PWD/web/smoke/docker/media"
-export WEB_SUBSCRIPTIONS="$PWD/web/smoke/docker/subscriptions.yaml"
-export WEB_CONFIG="$PWD/web/smoke/docker/config.yaml"
+smoke="$(mktemp -d)"
+export WEB_WORK_DIR="$smoke/work"
+export WEB_HISTORY_DIR="$smoke/history"
+export WEB_MEDIA_DIR="$smoke/media"
+export WEB_SUBSCRIPTIONS="$smoke/subscriptions.yaml"
+export WEB_CONFIG="$smoke/config.yaml"
+export YTDL_WEB_INSECURE_HTTP=1
+cookies="$smoke/cookies"
 export WEB_UID="$(id -u)" WEB_GID="$(id -g)"
 export WEB_HOST=127.0.0.1 WEB_PORT=8081
 
@@ -124,14 +175,21 @@ compose() { docker compose -p ytdl-web-smoke -f web/compose.yaml "$@"; }
 compose up --build -d
 trap 'compose down' EXIT
 
-page="$(curl -fsS --retry 20 --retry-all-errors --retry-delay 1 "$base/")"
+curl -fsS --retry 20 --retry-all-errors --retry-delay 1 "$base/healthz"
+setup="$(curl -fsS -c "$cookies" "$base/setup")"
+token="$(printf '%s\n' "$setup" | sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p')"
+test -n "$token"
+curl -fsS -b "$cookies" -c "$cookies" -o /dev/null --data-urlencode "token=$token" \
+  --data-urlencode 'username=smoke-admin' --data-urlencode 'password=smoke-test-password' \
+  --data-urlencode 'confirmation=smoke-test-password' "$base/setup"
+page="$(curl -fsS -b "$cookies" "$base/")"
 printf '%s\n' "$page" | grep -F 'YAML parse or document error'
 token="$(printf '%s\n' "$page" | sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p')"
 test -n "$token"
-location="$(curl -fsS -o /dev/null -w '%{redirect_url}' --data-urlencode "token=$token" --data-urlencode "mode=dry_run" "$base/runs")"
+location="$(curl -fsS -b "$cookies" -o /dev/null -w '%{redirect_url}' --data-urlencode "token=$token" --data-urlencode "mode=dry_run" "$base/runs")"
 test -n "$location"
 for attempt in $(seq 1 20); do
-  detail="$(curl -fsS "$location")"
+  detail="$(curl -fsS -b "$cookies" "$location")"
   case "$detail" in
     *'Exited unsuccessfully'*) break ;;
   esac
@@ -142,7 +200,8 @@ compose exec -T web sh -c 'test ! -w /work/subscriptions.yaml'
 test "$before" = "$(cksum < "$WEB_SUBSCRIPTIONS")"
 
 compose restart web
-curl -fsS --retry 20 --retry-all-errors --retry-delay 1 "$location" |
+curl -fsS --retry 20 --retry-all-errors --retry-delay 1 "$base/healthz"
+curl -fsS -b "$cookies" "$location" |
   grep -F 'Exited unsuccessfully'
 ```
 
@@ -164,7 +223,7 @@ After a successful frontend **Download** run, the tool moves newly downloaded me
 
 To migrate existing files, open a subscription's **Edit** panel and choose **Preview updates to existing media**. Review the moves, archive, NFO paths, and any conflicts before selecting **Apply updates**. Keep other ytdl-sub processes paused while applying. The tool moves media by linking and unlinking files on the same filesystem, so the output filesystem must support hard links. A journal beside the archive lets **Resume interrupted move** finish an interrupted operation. Earlier copy-based exports remain where they were created. Scan the existing player library and refresh metadata after migration. Check watched status and playback progress for one show before migrating the rest because the players may assign new item identities to renamed episodes.
 
-Enable **YouTube Data API v3** on a Google Cloud project, then save the key under **Settings → General → YouTube episode numbering**. The key is stored in a private file in the web history directory and takes effect without restarting. A key set in `YTDL_WEB_YOUTUBE_API_KEY` still works when there is no key saved in Settings. With the key, the tool uses UTC publication dates for seasons and NFO air dates, and ranks new episodes among the visible videos in the channel's uploads playlist or the subscribed playlist. It uses the Shorts tab to exclude Shorts from publication ranks. It caches publication metadata in SQLite and refreshes when a newly downloaded ID is missing or an explicit renumbering is requested. Existing episode assignments stay stable until confirmed renumbering. Without a key, normal updates and downloads assign numbers from the local archive as before. An API error is reported rather than switching date rules mid-season.
+Enable **YouTube Data API v3** on a Google Cloud project, then save the key under **Settings → General → YouTube episode numbering**. The key is encrypted in the web history database and takes effect without restarting. A key set in `YTDL_WEB_YOUTUBE_API_KEY` still works when there is no key saved in Settings. With the key, the tool uses UTC publication dates for seasons and NFO air dates, and ranks new episodes among the visible videos in the channel's uploads playlist or the subscribed playlist. It uses the Shorts tab to exclude Shorts from publication ranks. It caches publication metadata in SQLite and refreshes when a newly downloaded ID is missing or an explicit renumbering is requested. Existing episode assignments stay stable until confirmed renumbering. Without a key, normal updates and downloads assign numbers from the local archive as before. An API error is reported rather than switching date rules mid-season.
 
 The development subscription YAML also sets the ytdl-sub match filter `original_url!*=?youtube.com/shorts/ & playlist_webpage_url!~=?youtube[.]com/[^?]+/shorts(?:[/?]|$)`. This skips entries identified as Shorts by their source URL while keeping livestreams eligible. Custom playlists can expose Shorts as regular watch URLs. The publication lookup still excludes those IDs when it can find them in the uploader's Shorts tab.
 

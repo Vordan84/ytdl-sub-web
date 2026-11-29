@@ -1,17 +1,30 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveTime, Timelike, Utc};
+use chrono::{
+    DateTime, Datelike, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc,
+};
+use chrono_tz::Tz;
 use uuid::Uuid;
 
 #[derive(Default)]
 pub(crate) struct Schedules {
     pub entries: Vec<Schedule>,
-    pub assignments: BTreeMap<String, Uuid>,
+    pub assignments: BTreeMap<String, BTreeSet<Uuid>>,
+    pub time_zone: Option<Tz>,
 }
 
 impl Schedules {
+    pub fn local_time(&self, now: DateTime<Utc>) -> DateTime<FixedOffset> {
+        match self.time_zone {
+            Some(zone) => now.with_timezone(&zone).fixed_offset(),
+            None => now.with_timezone(&Local).fixed_offset(),
+        }
+    }
+
     pub fn selected(&self, subscription: &str, schedule: &Uuid) -> bool {
-        self.assignments.get(subscription) == Some(schedule)
+        self.assignments
+            .get(subscription)
+            .is_some_and(|ids| ids.contains(schedule))
     }
 
     pub fn contains(&self, id: Uuid) -> bool {
@@ -35,7 +48,7 @@ impl Schedule {
         self.time.format("%H:%M").to_string()
     }
 
-    fn due(&self, now: DateTime<Local>) -> bool {
+    fn due(&self, now: DateTime<FixedOffset>) -> bool {
         self.has_day(&(now.weekday().num_days_from_monday() as usize))
             && self.time.hour() == now.hour()
             && self.time.minute() == now.minute()
@@ -44,27 +57,35 @@ impl Schedule {
 
 pub(crate) struct Clock {
     last_minute: i64,
+    last_zone: Option<Tz>,
     last_dates: BTreeMap<Uuid, NaiveDate>,
     pub pending: VecDeque<Uuid>,
 }
 
 impl Clock {
-    pub fn new(now: DateTime<Local>) -> Self {
+    pub fn new<T: TimeZone>(now: DateTime<T>) -> Self {
         Self {
             last_minute: now.timestamp().div_euclid(60),
+            last_zone: None,
             last_dates: BTreeMap::new(),
             pending: VecDeque::new(),
         }
     }
 
-    pub fn tick(&mut self, now: DateTime<Local>, schedules: &Schedules) -> Vec<(Uuid, bool)> {
+    pub fn tick<T: TimeZone>(
+        &mut self,
+        now: DateTime<T>,
+        schedules: &Schedules,
+    ) -> Vec<(Uuid, bool)> {
         let mut due = Vec::new();
         let minute = now.timestamp().div_euclid(60);
         let previous = std::mem::replace(&mut self.last_minute, minute);
-        if minute != previous + 1 {
+        let previous_zone = std::mem::replace(&mut self.last_zone, schedules.time_zone);
+        if minute != previous + 1 || previous_zone != schedules.time_zone {
             return due;
         }
         self.last_dates.retain(|id, _| schedules.contains(*id));
+        let now = schedules.local_time(now.to_utc());
         for schedule in &schedules.entries {
             if schedule.due(now) && self.last_dates.get(&schedule.id) != Some(&now.date_naive()) {
                 self.last_dates.insert(schedule.id, now.date_naive());
@@ -143,6 +164,62 @@ mod tests {
         let mut suspended = Clock::new(due - Duration::minutes(5));
         suspended.tick(due + Duration::minutes(1), &schedules);
         assert!(suspended.pending.is_empty());
+    }
+
+    #[test]
+    fn configured_berlin_noon_matches_winter_and_summer_utc_times() {
+        let id = Uuid::new_v4();
+        let schedules = Schedules {
+            entries: vec![Schedule {
+                id,
+                name: "Midday".into(),
+                time: "12:00".parse().unwrap(),
+                days: 127,
+            }],
+            time_zone: Some(chrono_tz::Europe::Berlin),
+            ..Schedules::default()
+        };
+        for stamp in ["2026-11-29T11:00:00Z", "2026-07-15T10:00:00Z"] {
+            let noon = stamp.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+            let mut clock = Clock::new(noon - Duration::minutes(1));
+            assert!(
+                clock
+                    .tick(noon - Duration::minutes(1), &schedules)
+                    .is_empty()
+            );
+            assert_eq!(clock.tick(noon, &schedules), vec![(id, false)]);
+        }
+    }
+
+    #[test]
+    fn changing_zone_skips_the_current_minute() {
+        let id = Uuid::new_v4();
+        let mut schedules = Schedules {
+            entries: vec![Schedule {
+                id,
+                name: "Midday".into(),
+                time: "12:00".parse().unwrap(),
+                days: 127,
+            }],
+            time_zone: Some(chrono_tz::UTC),
+            ..Schedules::default()
+        };
+        let noon = "2026-11-29T11:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        let mut clock = Clock::new(noon - Duration::minutes(1));
+        clock.tick(noon - Duration::minutes(1), &schedules);
+        schedules.time_zone = Some(chrono_tz::Europe::Berlin);
+        assert!(clock.tick(noon, &schedules).is_empty());
+        assert!(clock.pending.is_empty());
+        assert_eq!(
+            clock.tick(noon + Duration::days(1) - Duration::minutes(1), &schedules),
+            vec![]
+        );
+        assert_eq!(
+            clock.tick(noon + Duration::days(1), &schedules),
+            vec![(id, false)]
+        );
     }
 
     #[test]

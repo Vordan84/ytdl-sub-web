@@ -151,6 +151,8 @@
     {% endif %}
     </div>
     <div data-entry-details{% if !row.details_open %} hidden{% endif %}>
+      <section class="subscription-detail-section">
+      <h4>General</h4>
       {% if subscription_writes %}
       <form method="post" action="/subscriptions/rename" class="subscription-add">
         <input type="hidden" name="token" value="{{ token }}">
@@ -160,45 +162,36 @@
         <button type="submit">Rename</button>
       </form>
       {% endif %}
-      <p>Output folder <code>{{ entry.output_directory }}</code></p>
-      <h4>Sources</h4>
-      <ul>{% for url in entry.sources %}<li><code>{{ url }}</code></li>{% endfor %}</ul>
-      {% if !profiles.input.is_empty() || !profiles.output.is_empty() %}
-      <form method="post" action="/subscriptions/assign" class="subscription-add">
-        <input type="hidden" name="token" value="{{ token }}">
-        <input type="hidden" name="subscription" value="{{ entry.name }}">
-        <input type="hidden" name="view" value="{{ view.view }}" data-current-view>
-        <label>Input filter <select name="input">
-          <option value="">Inherited settings</option>
-          {% for name in profiles.input.keys() %}
-          <option value="{{ name }}"{% if name.as_str() == profiles.input_for(entry.name.as_str()) %} selected{% endif %}>{{ name }}</option>
-          {% endfor %}
-        </select></label>
-        <label>Output filter <select name="output">
-          <option value="">Inherited settings</option>
-          {% for name in profiles.output.keys() %}
-          <option value="{{ name }}"{% if name.as_str() == profiles.output_for(entry.name.as_str()) %} selected{% endif %}>{{ name }}</option>
-          {% endfor %}
-        </select></label>
-        <button type="submit">Save assignment</button>
-      </form>
-      {% endif %}
+      <dl class="subscription-paths">
+        <dt>Output folder</dt><dd><code>{{ entry.output_directory }}</code></dd>
+        <dt>Source URLs</dt>
+        {% for url in entry.sources %}<dd><code>{{ url }}</code></dd>{% endfor %}
+      </dl>
+      </section>
+      <section class="subscription-detail-section">
+      <h4>Schedules</h4>
       {% if !schedules.entries.is_empty() %}
-      <form method="post" action="/subscriptions/schedule" class="subscription-add">
+      <form method="post" action="/subscriptions/schedule">
         <input type="hidden" name="token" value="{{ token }}">
         <input type="hidden" name="subscription" value="{{ entry.name }}">
         <input type="hidden" name="view" value="{{ view.view }}" data-current-view>
-        <label>Schedule
-          <select name="schedule">
-            <option value="">No schedule</option>
-            {% for schedule in schedules.entries %}
-            <option value="{{ schedule.id }}"{% if schedules.selected(entry.name.as_str(), schedule.id) %} selected{% endif %}>{{ schedule.name }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        <button type="submit">Save schedule</button>
+        <fieldset class="subscription-schedules">
+          <legend>Assigned schedules</legend>
+          {% for schedule in schedules.entries %}
+          <label><input type="checkbox" name="schedule" value="{{ schedule.id }}"{% if schedules.selected(entry.name.as_str(), schedule.id) %} checked{% endif %}> {{ schedule.name }}</label>
+          {% endfor %}
+        </fieldset>
+        <div class="subscription-detail-actions">
+          <button type="submit">Save schedules</button>
+          <a href="/settings#schedules">Manage schedules</a>
+        </div>
       </form>
+      {% else %}
+      <p><a href="/settings#schedules">Create a schedule in Settings</a></p>
       {% endif %}
+      </section>
+      <section class="subscription-detail-section">
+      <h4>Advanced</h4>
       <form method="post" action="/subscriptions/update-media">
         <input type="hidden" name="token" value="{{ token }}">
         <input type="hidden" name="subscription" value="{{ entry.name }}">
@@ -216,10 +209,35 @@
       {% else %}
       <p>Episode renumbering requires a <a href="/settings#youtube-numbering">YouTube Data API key</a>.</p>
       {% endif %}
-      <h4>Inherited input settings</h4>
-      <pre>{{ entry.input_options }}</pre>
-      <h4>Inherited output settings</h4>
-      <pre>{{ entry.output_options }}</pre>
+      {% if !profiles.input.is_empty() || !profiles.output.is_empty() %}
+      <form method="post" action="/subscriptions/assign" class="subscription-add">
+        <input type="hidden" name="token" value="{{ token }}">
+        <input type="hidden" name="subscription" value="{{ entry.name }}">
+        <input type="hidden" name="view" value="{{ view.view }}" data-current-view>
+        <label>Input filter <select name="input">
+          <option value="">Inherited settings</option>
+          {% for name in profiles.input.keys() %}
+          <option value="{{ name }}"{% if name.as_str() == profiles.input_for(entry.name.as_str()) %} selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select></label>
+        <label>Output filter <select name="output">
+          <option value="">Inherited settings</option>
+          {% for name in profiles.output.keys() %}
+          <option value="{{ name }}"{% if name.as_str() == profiles.output_for(entry.name.as_str()) %} selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select></label>
+        <button type="submit">Save filters</button>
+      </form>
+      {% endif %}
+      <details class="subscription-inherited">
+        <summary>Inherited input settings</summary>
+        <pre>{{ entry.input_options }}</pre>
+      </details>
+      <details class="subscription-inherited">
+        <summary>Inherited output settings</summary>
+        <pre>{{ entry.output_options }}</pre>
+      </details>
+      </section>
     </div>
   </article>
   {% endfor %}

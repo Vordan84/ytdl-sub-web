@@ -6,7 +6,7 @@ root="${web_dir%/web}"
 state="$web_dir/smoke/dev"
 
 usage() {
-    echo 'Usage: web/dev up [real|synthetic] | reload | artwork | test [fast|real] | logs | status | down' >&2
+    echo 'Usage: web/dev up [real|synthetic] | reload | recovery-code | artwork | test [fast|real] | logs | status | down' >&2
     exit 2
 }
 
@@ -14,7 +14,7 @@ action="${1:-up}"
 case "$action" in
     up) mode="${2:-real}" ;;
     artwork) mode=real ;;
-    reload|test|logs|status|down)
+    reload|recovery-code|test|logs|status|down)
         mode=real
         if [[ -f "$state/mode" ]]; then
             read -r mode < "$state/mode"
@@ -30,6 +30,7 @@ export WEB_DEV_ROOT="$root"
 export WEB_DEV_UID="$(id -u)" WEB_DEV_GID="$(id -g)"
 export WEB_DEV_CACHE="$state/cache" WEB_DEV_DATA="$state/$mode"
 export WEB_DEV_PORT="${WEB_DEV_PORT:-8082}"
+export WEB_DEV_SECRET_KEY="$state/master-keys/$mode"
 
 if [[ "$mode" == real ]]; then
     export WEB_DEV_SUBSCRIPTIONS="${YTDL_DEV_SUBSCRIPTIONS:-$root/examples/test_subscriptions.yaml}"
@@ -61,7 +62,25 @@ copy_artwork() {
     done
 }
 
+prepare_secret_key() {
+    mkdir -m 700 -p -- "$(dirname -- "$WEB_DEV_SECRET_KEY")"
+    if [[ ! -f "$WEB_DEV_SECRET_KEY" ]]; then
+        local pending
+        pending="$(mktemp "${WEB_DEV_SECRET_KEY}.XXXXXX")"
+        if ! (od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$pending"); then
+            rm -f -- "$pending"
+            return 1
+        fi
+        if ! ln -- "$pending" "$WEB_DEV_SECRET_KEY" && [[ ! -f "$WEB_DEV_SECRET_KEY" ]]; then
+            rm -f -- "$pending"
+            return 1
+        fi
+        rm -f -- "$pending"
+    fi
+}
+
 prepare() {
+    prepare_secret_key
     mkdir -p "$WEB_DEV_CACHE"/{cargo,target} "$WEB_DEV_DATA"/{work,history,channels,music,music_videos}
     mkdir -m 700 -p "$WEB_DEV_DATA/cookies"
     if [[ "$mode" == synthetic && ! -f "$WEB_DEV_SUBSCRIPTIONS" ]]; then
@@ -143,6 +162,7 @@ case "$action" in
         compose run --rm --no-deps --entrypoint cargo web \
             test --locked --manifest-path /repo/web/Cargo.toml "${test_args[@]}"
         ;;
+    recovery-code) compose exec -T web /cache/target/debug/ytdl-sub-web create-recovery-code ;;
     logs) compose logs -f web ;;
     status) compose ps web ;;
     down) compose down ;;

@@ -14,11 +14,16 @@ use uuid::Uuid;
 use ytdl_sub_web::{Settings, app};
 
 fn settings(dir: &Path) -> Settings {
+    let key = dir.join("master-key");
+    if !key.exists() {
+        std::fs::write(&key, "ab".repeat(32)).unwrap();
+    }
     Settings {
         work_dir: dir.into(),
         subscriptions: dir.join("subscriptions.yaml"),
         config: None,
         history_dir: dir.join("history"),
+        secret_key_file: Some(key),
         executable: dir.join("fake-runner"),
         python: dir.join("fake-validator"),
         subscription_writes: false,
@@ -28,6 +33,302 @@ fn settings(dir: &Path) -> Settings {
 fn script(path: &Path, body: &str) {
     std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+const ADMIN_PASSWORD: &str = "test-admin-password-42";
+
+async fn authenticated_router(settings: Settings) -> Router {
+    let router = app::router(settings).await.unwrap();
+    let route = get(&router, "/").await.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let response = authenticate(&router, &route, ADMIN_PASSWORD).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], "/");
+    let cookie = response_cookie(&response, "ytdl-session");
+    router.layer(axum::middleware::from_fn(
+        move |mut request: axum::extract::Request, next: axum::middleware::Next| {
+            let cookie = cookie.clone();
+            async move {
+                request.headers_mut().insert(header::COOKIE, cookie);
+                next.run(request).await
+            }
+        },
+    ))
+}
+
+fn response_cookie(response: &Response, name: &str) -> axum::http::HeaderValue {
+    let cookie = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .find_map(|value| {
+            let cookie = value.to_str().ok()?.split_once(';')?.0;
+            cookie.split_once('=')?.0.ends_with(name).then_some(cookie)
+        })
+        .expect("expected a cookie");
+    axum::http::HeaderValue::from_str(cookie).unwrap()
+}
+
+fn form_token(html: &str) -> &str {
+    html.split_once("name=\"token\" value=\"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0
+}
+
+async fn authenticate(router: &Router, route: &str, password: &str) -> Response {
+    let page = get(router, route).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let cookie = response_cookie(&page, "ytdl-form");
+    let page = body(page).await;
+    post_with_cookie(
+        router,
+        route,
+        cookie,
+        &[
+            ("token", form_token(&page)),
+            ("username", "admin"),
+            ("password", password),
+            ("confirmation", password),
+        ],
+    )
+    .await
+}
+
+async fn post_with_cookie(
+    router: &Router,
+    uri: &str,
+    cookie: axum::http::HeaderValue,
+    fields: &[(&str, &str)],
+) -> Response {
+    router
+        .clone()
+        .oneshot(
+            Request::post(uri)
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(serde_urlencoded::to_string(fields).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn get_with_cookie(router: &Router, uri: &str, cookie: axum::http::HeaderValue) -> Response {
+    router
+        .clone()
+        .oneshot(
+            Request::get(uri)
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn admin_setup_protects_routes_and_sessions_survive_restart_until_revoked() {
+    let dir = TempDir::new().unwrap();
+    let settings = settings(dir.path());
+    let router = app::router(settings.clone()).await.unwrap();
+    assert_eq!(
+        get(&router, "/healthz").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    for path in [
+        "/",
+        "/settings",
+        "/runs",
+        "/runs/id/console",
+        "/artwork/id",
+        "/subscriptions/renumbering/id/ready",
+    ] {
+        assert_eq!(
+            get(&router, path).await.headers()[header::LOCATION],
+            "/setup"
+        );
+    }
+    let setup = get(&router, "/setup").await;
+    assert!(body(setup).await.contains("Create admin account"));
+    let first = authenticate(&router, "/setup", ADMIN_PASSWORD).await;
+    assert_eq!(first.headers()[header::LOCATION], "/");
+    let cookie = response_cookie(&first, "ytdl-session");
+    assert_eq!(
+        get(&router, "/setup").await.headers()[header::LOCATION],
+        "/login"
+    );
+    assert_eq!(
+        get(&router, "/settings").await.headers()[header::LOCATION],
+        "/login"
+    );
+
+    let db = rusqlite::Connection::open(settings.history_dir.join("auth.sqlite3")).unwrap();
+    let hash: String = db
+        .query_row("SELECT password_hash FROM admin", [], |row| row.get(0))
+        .unwrap();
+    assert!(hash.starts_with("$argon2id$"));
+    assert!(!hash.contains(ADMIN_PASSWORD));
+
+    drop(router);
+    let router = app::router(settings.clone()).await.unwrap();
+    assert_eq!(
+        get_with_cookie(&router, "/settings", cookie.clone())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let login = body(get(&router, "/login").await).await;
+    assert!(login.contains("Forgot password?"));
+    let recovery = body(get(&router, "/password-recovery").await).await;
+    assert!(recovery.contains("create-recovery-code"));
+    assert_eq!(
+        get_with_cookie(&router, "/logout", cookie.clone())
+            .await
+            .status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    let account_page = body(get_with_cookie(&router, "/settings", cookie.clone()).await).await;
+    assert!(account_page.contains("method=\"post\" action=\"/logout\""));
+    let logout_token = form_token(&account_page);
+    let failed = post_with_cookie(
+        &router,
+        "/logout",
+        cookie.clone(),
+        &[("token", "00000000-0000-0000-0000-000000000000")],
+    )
+    .await;
+    assert_eq!(failed.status(), StatusCode::FORBIDDEN);
+    let second = authenticate(&router, "/login", ADMIN_PASSWORD).await;
+    let second = response_cookie(&second, "ytdl-session");
+    assert_eq!(
+        post_with_cookie(
+            &router,
+            "/logout",
+            second.clone(),
+            &[("token", logout_token)]
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post_with_cookie(
+            &router,
+            "/logout",
+            cookie.clone(),
+            &[("token", logout_token)]
+        )
+        .await
+        .headers()[header::LOCATION],
+        "/login"
+    );
+    assert_eq!(
+        get_with_cookie(&router, "/settings", cookie)
+            .await
+            .headers()[header::LOCATION],
+        "/login"
+    );
+
+    ytdl_sub_web::auth::reset_password(&settings.history_dir, "replaced-test-password").unwrap();
+    assert_eq!(
+        get_with_cookie(&router, "/settings", second)
+            .await
+            .headers()[header::LOCATION],
+        "/login"
+    );
+    assert_eq!(
+        authenticate(&router, "/login", ADMIN_PASSWORD)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        authenticate(&router, "/login", "replaced-test-password")
+            .await
+            .headers()[header::LOCATION],
+        "/"
+    );
+}
+
+#[tokio::test]
+async fn terminal_recovery_codes_replace_expire_and_revoke_sessions() {
+    let dir = TempDir::new().unwrap();
+    let settings = settings(dir.path());
+    let router = app::router(settings.clone()).await.unwrap();
+    let issue = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_ytdl-sub-web"))
+            .arg("create-recovery-code")
+            .env("YTDL_WEB_HISTORY_DIR", &settings.history_dir)
+            .output()
+            .unwrap()
+    };
+    assert!(!issue().status.success());
+    let first = authenticate(&router, "/setup", ADMIN_PASSWORD).await;
+    let session = response_cookie(&first, "ytdl-session");
+    let code = || {
+        let output = issue();
+        assert!(output.status.success());
+        let code = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+        assert_eq!(code.len(), 64);
+        assert!(output.stderr.is_empty());
+        code
+    };
+
+    async fn submit_code(router: &Router, code: &str) -> Response {
+        let page = get(router, "/password-recovery").await;
+        let cookie = response_cookie(&page, "ytdl-form");
+        let html = body(page).await;
+        post_with_cookie(
+            router,
+            "/password-recovery",
+            cookie,
+            &[
+                ("token", form_token(&html)),
+                ("code", code),
+                ("password", "new-test-password"),
+                ("confirmation", "new-test-password"),
+            ],
+        )
+        .await
+    }
+
+    let replaced = code();
+    let expired = code();
+    assert_eq!(
+        submit_code(&router, &replaced).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let database = rusqlite::Connection::open(settings.history_dir.join("auth.sqlite3")).unwrap();
+    database
+        .execute("UPDATE password_recovery SET expires = 0", [])
+        .unwrap();
+    assert_eq!(
+        submit_code(&router, &expired).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let valid = code();
+    let response = submit_code(&router, &valid).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body(response).await.contains("Password reset."));
+    assert_eq!(
+        submit_code(&router, &valid).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        get_with_cookie(&router, "/", session).await.headers()[header::LOCATION],
+        "/login"
+    );
+    assert_eq!(
+        authenticate(&router, "/login", "new-test-password")
+            .await
+            .headers()[header::LOCATION],
+        "/"
+    );
 }
 
 async fn get(app: &Router, uri: &str) -> Response {
@@ -101,7 +402,7 @@ async fn catalog_is_warmed_once_and_rebuilt_once_after_input_edits() {
         &settings.python,
         "printf 'validation\n' >> validation-count; sleep 0.05; echo '{\"entries\":[],\"global_settings\":[]}'",
     );
-    let app = app::router(settings.clone()).await.unwrap();
+    let app = authenticated_router(settings.clone()).await;
     let count = || {
         std::fs::read_to_string(dir.path().join("validation-count"))
             .unwrap()
@@ -130,10 +431,165 @@ async fn catalog_is_warmed_once_and_rebuilt_once_after_input_edits() {
 }
 
 #[tokio::test]
+async fn schedule_time_zone_is_saved_and_can_return_to_the_server_default() {
+    let directory = TempDir::new().unwrap();
+    let settings = settings(directory.path());
+    let app = authenticated_router(settings.clone()).await;
+    let uri = "/settings/schedules/time-zone";
+    let csrf = token(&app).await;
+    let page = body(get(&app, "/settings").await).await;
+    assert!(page.find(uri).unwrap() < page.find("Add schedule").unwrap());
+    let invalid = submit_fields(
+        &app,
+        uri,
+        &[("token", &csrf), ("time_zone", "Invalid/Zone")],
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let saved = submit_fields(
+        &app,
+        uri,
+        &[("token", &csrf), ("time_zone", "Europe/Berlin")],
+    )
+    .await;
+    assert_eq!(saved.headers()[header::LOCATION], "/settings#schedules");
+    drop(app);
+    let app = authenticated_router(settings).await;
+    let page = body(get(&app, "/settings").await).await;
+    assert!(page.contains(
+        "value=\"Europe/Berlin\" data-zone-label=\"UTC+01:00 (Berlin, Paris, Rome)\" selected"
+    ));
+    assert!(page.contains("id=\"schedule-utc-time\""));
+    assert!(page.matches("data-zone-label=").count() < 65);
+    assert!(!page.contains("value=\"Europe/Paris\""));
+    let csrf = token(&app).await;
+    let other = submit_fields(
+        &app,
+        uri,
+        &[("token", &csrf), ("time_zone", "Asia/Tbilisi")],
+    )
+    .await;
+    assert_eq!(other.status(), StatusCode::SEE_OTHER);
+    let page = body(get(&app, "/settings").await).await;
+    assert!(
+        page.contains(
+            "value=\"Asia/Tbilisi\" data-zone-label=\"UTC+04:00 (Asia/Tbilisi)\" selected"
+        )
+    );
+    let default = submit_fields(&app, uri, &[("token", &csrf), ("time_zone", "")]).await;
+    assert_eq!(default.status(), StatusCode::SEE_OTHER);
+    let page = body(get(&app, "/settings").await).await;
+    assert!(page.contains("value=\"\" selected>Server default"));
+}
+
+#[tokio::test]
+async fn assigning_a_schedule_reuses_the_catalog_and_checks_yaml_changes() {
+    let dir = TempDir::new().unwrap();
+    let settings = settings(dir.path());
+    std::fs::write(
+        &settings.subscriptions,
+        "Example: https://example.invalid/feed\n",
+    )
+    .unwrap();
+    script(
+        &settings.python,
+        r#"
+        printf 'validation\n' >> validation-count
+        if grep -q '^Example:' "$3"; then
+            echo '{"entries":[{"name":"Example","category":"News","sources":[],"output_directory":"","archive_entries":0,"input_options":"","output_options":""}],"global_settings":[]}'
+        else
+            echo '{"entries":[],"global_settings":[]}'
+        fi
+    "#,
+    );
+    let app = authenticated_router(settings.clone()).await;
+    let csrf = token(&app).await;
+    for name in ["Early", "Late"] {
+        let created = submit_fields(
+            &app,
+            "/settings/schedules",
+            &[
+                ("token", &csrf),
+                ("name", name),
+                ("time", "09:00"),
+                ("Mon", "on"),
+            ],
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::SEE_OTHER);
+    }
+    let database =
+        rusqlite::Connection::open(settings.history_dir.join("profiles.sqlite3")).unwrap();
+    let ids: Vec<String> = database
+        .prepare("SELECT id FROM schedules ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let (first, second) = (ids[0].as_str(), ids[1].as_str());
+    let fields = [
+        ("token", csrf.as_str()),
+        ("subscription", "Example"),
+        ("schedule", first),
+        ("schedule", second),
+        ("schedule", second),
+    ];
+    let assigned = submit_fields(&app, "/subscriptions/schedule", &fields).await;
+    assert_eq!(assigned.status(), StatusCode::SEE_OTHER);
+    let details = body(get(&app, "/?details=Example").await).await;
+    let general = details.find("<h4>General</h4>").unwrap();
+    let schedules = details.find("<h4>Schedules</h4>").unwrap();
+    let advanced = details.find("<h4>Advanced</h4>").unwrap();
+    assert!(general < schedules && schedules < advanced);
+    for id in &ids {
+        assert!(details.contains(&format!("name=\"schedule\" value=\"{id}\" checked")));
+    }
+    assert!(details.contains("<details class=\"subscription-inherited\">"));
+    assert!(!details.contains("<details class=\"subscription-inherited\" open"));
+    let removed = submit_fields(
+        &app,
+        "/settings/schedules/delete",
+        &[("token", &csrf), ("id", first)],
+    )
+    .await;
+    assert_eq!(removed.status(), StatusCode::SEE_OTHER);
+    let retained: String = database
+        .query_row(
+            "SELECT schedule_id FROM schedule_assignments WHERE subscription = 'Example'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained, second);
+    let cleared = submit_fields(&app, "/subscriptions/schedule", &fields[..2]).await;
+    assert_eq!(cleared.status(), StatusCode::SEE_OTHER);
+    let assignment_count: usize = database
+        .query_row("SELECT count(*) FROM schedule_assignments", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(assignment_count, 0);
+    let count = || {
+        std::fs::read_to_string(dir.path().join("validation-count"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert_eq!(count(), 1, "the assignment must reuse startup validation");
+
+    std::fs::write(&settings.subscriptions, "{}\n").unwrap();
+    let retained_schedule = [fields[0], fields[1], fields[3]];
+    let rejected = submit_fields(&app, "/subscriptions/schedule", &retained_schedule).await;
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(count(), 2, "the assignment must revalidate changed YAML");
+}
+
+#[tokio::test]
 async fn subscriptions_show_read_and_validator_errors_without_writing() {
     let dir = TempDir::new().unwrap();
     let settings = settings(dir.path());
-    let app = app::router(settings.clone()).await.unwrap();
+    let app = authenticated_router(settings.clone()).await;
     assert!(body(get(&app, "/").await).await.contains("Read error"));
 
     let source = b"broken: [<script>\n";
@@ -210,7 +666,7 @@ async fn subscription_view_filters_categories_and_effective_profiles() {
         "#,
     );
     script(&settings.executable, "cat \"$4\"");
-    let app = app::router(settings).await.unwrap();
+    let app = authenticated_router(settings).await;
 
     for (uri, expected) in [
         ("/", [true, true, true]),
@@ -379,7 +835,7 @@ async fn subscription_artwork_serves_images_within_their_output_directory() {
     )
     .unwrap();
     script(&settings.python, "cat catalog.json");
-    let app = app::router(settings).await.unwrap();
+    let app = authenticated_router(settings).await;
     let html = body(get(&app, "/").await).await;
     let urls: Vec<_> = html
         .split("src=\"/artwork/")
@@ -424,7 +880,7 @@ async fn subscription_edit_rejects_a_file_changed_during_validation() {
         esac
         "#,
     );
-    let app = app::router(settings).await.unwrap();
+    let app = authenticated_router(settings).await;
     let csrf = token(&app).await;
     let response = submit_fields(
         &app,
@@ -465,7 +921,7 @@ async fn yaml_normalization_requires_approval_and_keeps_effective_subscriptions(
     let original = format!("# Existing comment\n{fixture}");
     let source = settings.subscriptions.clone();
     std::fs::write(&source, &original).unwrap();
-    let app = app::router(settings).await.unwrap();
+    let app = authenticated_router(settings).await;
     let csrf = token(&app).await;
     let uri = "/subscriptions/normalize";
     let preview = body(submit_fields(&app, uri, &[("token", &csrf)]).await).await;
@@ -530,7 +986,7 @@ async fn adding_subscription_saves_into_yaml_with_selected_profiles() {
         }"#,
     )
     .unwrap();
-    let app = app::router(settings.clone()).await.unwrap();
+    let app = authenticated_router(settings.clone()).await;
     let csrf = token(&app).await;
     let schedule_response = submit_fields(
         &app,
@@ -640,7 +1096,7 @@ async fn adding_subscription_saves_into_yaml_with_selected_profiles() {
     let page = body(get(&app, "/").await).await;
     assert!(page.contains("value=\"NewChannel\""));
     assert!(page.contains(&format!(
-        "value=\"{schedule}\" selected>Local test schedule"
+        "value=\"{schedule}\" checked> Local test schedule"
     )));
     let edited = submit_fields(
         &app,
@@ -656,7 +1112,7 @@ async fn adding_subscription_saves_into_yaml_with_selected_profiles() {
     .await;
     assert_eq!(edited.status(), StatusCode::SEE_OTHER);
     let page = body(get(&app, "/").await).await;
-    assert!(page.contains(&format!("value=\"{schedule}\" selected>Renamed schedule")));
+    assert!(page.contains(&format!("value=\"{schedule}\" checked> Renamed schedule")));
 
     assert!(page.find("<h2>Get</h2>").unwrap() < page.find("<h2>Add</h2>").unwrap());
     assert!(page.find("<h2>Add</h2>").unwrap() < page.find("<h2>Library</h2>").unwrap());
@@ -719,7 +1175,7 @@ async fn adding_subscription_saves_into_yaml_with_selected_profiles() {
     drop(app);
 
     settings.subscription_writes = false;
-    let app = app::router(settings).await.unwrap();
+    let app = authenticated_router(settings).await;
     let csrf = token(&app).await;
     let schedule_page = body(get(&app, "/settings").await).await;
     assert!(schedule_page.contains("Renamed schedule"));
@@ -779,7 +1235,7 @@ async fn renaming_retains_archives_and_profiles_and_rejects_output_changes() {
     let contents =
         r#"{"video":{"upload_date":"20260101","extractor":"youtube","file_names":["video.mp4"]}}"#;
     std::fs::write(&archive, contents).unwrap();
-    let app = app::router(settings.clone()).await.unwrap();
+    let app = authenticated_router(settings.clone()).await;
     let csrf = token(&app).await;
     let response = submit_fields(
         &app,
@@ -895,12 +1351,12 @@ Jellyfin TV Show by Date:
     script(
         &settings.executable,
         r#"
-        if [ "$2" != "--dry-run" ] && ! rg -q new_video01 media/.ytdl-sub-Channel-download-archive.json; then
+        if [ "$2" != "--dry-run" ] && ! grep -q new_video01 media/.ytdl-sub-Channel-download-archive.json; then
             cp next.json media/.ytdl-sub-Channel-download-archive.json
         fi
     "#,
     );
-    let app = app::router(settings.clone()).await.unwrap();
+    let app = authenticated_router(settings.clone()).await;
     let token = token(&app).await;
     let dry_run = submit_run(&app, &token, "mode=dry_run&single=Channel").await;
     assert_eq!(dry_run.status(), StatusCode::SEE_OTHER);
@@ -1063,7 +1519,7 @@ async fn settings_saves_and_removes_a_youtube_key_without_rendering_it() {
         esac
     "#,
     );
-    let app = app::router(settings.clone()).await.unwrap();
+    let app = authenticated_router(settings.clone()).await;
     let csrf = token(&app).await;
     let key = "local-test-key_123";
     let response = submit_fields(
@@ -1073,19 +1529,18 @@ async fn settings_saves_and_removes_a_youtube_key_without_rendering_it() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let path = settings.history_dir.join(".youtube-api-key");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), key);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
+    let path = settings.history_dir.join("secrets.sqlite3");
+    let legacy = settings.history_dir.join(".youtube-api-key");
+    assert!(!legacy.exists());
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(!bytes.windows(key.len()).any(|part| part == key.as_bytes()));
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     drop(app);
 
-    let app = app::router(settings).await.unwrap();
+    let app = authenticated_router(settings).await;
     let html = body(get(&app, "/settings").await).await;
     assert!(html.contains("Using the saved API key."));
     assert!(html.contains("name=\"key\" type=\"password\""));
@@ -1114,10 +1569,49 @@ async fn settings_saves_and_removes_a_youtube_key_without_rendering_it() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert!(!path.exists());
+    let database = rusqlite::Connection::open(path).unwrap();
+    let saved: bool = database
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM secrets WHERE name = 'youtube-data-api-key')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!saved);
+    assert!(!legacy.exists());
     let html = body(get(&app, "/settings").await).await;
     assert!(!html.contains("Using the saved API key."));
     assert!(!html.contains(key));
+}
+
+#[tokio::test]
+async fn legacy_api_key_migrates_and_a_wrong_master_key_cannot_open_the_store() {
+    let dir = TempDir::new().unwrap();
+    let settings = settings(dir.path());
+    std::fs::create_dir(&settings.history_dir).unwrap();
+    let legacy = settings.history_dir.join(".youtube-api-key");
+    let value = "legacy-fixture-key";
+    std::fs::write(&legacy, value).unwrap();
+    let app = authenticated_router(settings.clone()).await;
+    assert!(!legacy.exists());
+    let html = body(get(&app, "/settings").await).await;
+    assert!(html.contains("Using the saved API key."));
+    assert!(!html.contains(value));
+    drop(app);
+
+    let key_file = settings.secret_key_file.as_ref().unwrap();
+    std::fs::write(key_file, "dc".repeat(32)).unwrap();
+    match app::router(settings.clone()).await {
+        Ok(_) => panic!("wrong master key unlocked the store"),
+        Err(error) => assert!(error.to_string().contains("Could not decrypt")),
+    }
+    std::fs::write(key_file, "ab".repeat(32)).unwrap();
+    let app = authenticated_router(settings).await;
+    assert!(
+        body(get(&app, "/settings").await)
+            .await
+            .contains("Using the saved API key.")
+    );
 }
 
 #[tokio::test]
@@ -1139,7 +1633,7 @@ async fn renumbering_preview_runs_in_background_and_signals_completion() {
         fi
         "#,
     );
-    let app = app::router(settings).await.unwrap();
+    let app = authenticated_router(settings).await;
     let token = token(&app).await;
     let saved = submit_fields(
         &app,
@@ -1184,7 +1678,7 @@ async fn renumbering_preview_runs_in_background_and_signals_completion() {
 async fn run_history_summarizes_the_last_seven_days_of_schedules() {
     let dir = TempDir::new().unwrap();
     let settings = settings(dir.path());
-    let app = app::router(settings.clone()).await.unwrap();
+    let app = authenticated_router(settings.clone()).await;
     let now = chrono::Utc::now();
     for (schedule, age, code) in [
         (Some("Weekdays"), 1, 0),
@@ -1249,7 +1743,7 @@ async fn runs_capture_output_status_and_survive_restart() {
         "#,
     );
 
-    let app = app::router(settings.clone()).await.unwrap();
+    let app = authenticated_router(settings.clone()).await;
     let token = token(&app).await;
     assert_eq!(
         submit(&app, &Uuid::nil().to_string()).await.status(),
@@ -1291,7 +1785,7 @@ async fn runs_capture_output_status_and_survive_restart() {
     wait_for(&app, &success, "Exited successfully").await;
     drop(app);
 
-    let app = app::router(settings).await.unwrap();
+    let app = authenticated_router(settings).await;
     let history = body(get(&app, "/runs").await).await;
     assert!(history.find(&success).unwrap() < history.find(&path).unwrap());
     assert!(
@@ -1323,7 +1817,7 @@ async fn selected_run_uses_a_separate_snapshot_and_preserves_the_source() {
         "#,
     );
     script(&settings.executable, "cat \"$3\"");
-    let app = app::router(settings.clone()).await.unwrap();
+    let app = authenticated_router(settings.clone()).await;
     let token = token(&app).await;
     let empty = submit_run(&app, &token, "mode=download&scope=selected").await;
     assert_eq!(empty.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -1378,7 +1872,7 @@ async fn unfinished_history_is_recovered_and_launch_errors_are_visible() {
     .unwrap();
     std::fs::write(run_dir.join("stdout.log"), "Output before restart").unwrap();
 
-    let app = app::router(settings).await.unwrap();
+    let app = authenticated_router(settings).await;
     let html = body(get(&app, &format!("/runs/{unfinished}")).await).await;
     assert!(html.contains("Interrupted"));
     assert!(html.contains("<dt>Mode</dt><dd>Download</dd>"));
@@ -1400,7 +1894,7 @@ async fn real_validator_accepts_existing_examples_and_reports_invalid_entries() 
     settings.python = std::env::var_os("YTDL_WEB_PYTHON")
         .unwrap_or_else(|| "python3".into())
         .into();
-    let app = app::router(settings.clone()).await.unwrap();
+    let app = authenticated_router(settings.clone()).await;
     let example = include_str!("../../examples/tv_show_subscriptions.yaml")
         .replace("\"/tv_shows\"", "\"tv_shows\"");
     std::fs::write(&settings.subscriptions, &example).unwrap();

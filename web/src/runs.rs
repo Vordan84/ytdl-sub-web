@@ -254,6 +254,7 @@ async fn execute(
     command
         .current_dir(&settings.work_dir)
         .env("PYTHONUNBUFFERED", "1")
+        .env_remove(youtube_key::ENV_NAME)
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
@@ -328,7 +329,7 @@ async fn youtube_tv_export(
         .open(directory.join("stderr.log"))?;
     let result = async {
         let targets = media_targets(settings, subscriptions, run.name_filter.as_deref()).await?;
-        let key = youtube_key::load(&settings.history_dir)
+        let key = youtube_key::load(settings)
             .await?
             .map(|key| key.value)
             .filter(|key| !key.is_empty());

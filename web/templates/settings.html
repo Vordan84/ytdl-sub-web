@@ -16,6 +16,7 @@
 {% else %}
 <p><strong>Archive numbering is active.</strong> New seasons start with the first archived video. Save a key to enable episode renumbering.</p>
 {% endif %}
+{% if secret_store_enabled %}
 <div class="schedule-row">
   <form method="post" action="/settings/youtube-key" class="subscription-add">
     <input type="hidden" name="token" value="{{ token }}">
@@ -31,11 +32,26 @@
   </form>
   {% endif %}
 </div>
+{% else %}
+<p>Configure the secret-store master key to save a YouTube API key here.</p>
+{% endif %}
 </section>
 
 <section aria-labelledby="schedules">
 <h2 id="schedules">Schedules</h2>
-<p>Times use the server time zone ({{ schedule_timezone }}). Missed downloads during downtime are skipped. <a href="/runs#schedule-activity">View the last 7 days of schedule activity</a>.</p>
+<form method="post" action="/settings/schedules/time-zone" class="subscription-add">
+  <input type="hidden" name="token" value="{{ token }}">
+  <label>Time zone
+    <select name="time_zone" id="schedule-time-zone" aria-describedby="schedule-zone-help">
+      <option value=""{% if schedules.time_zone.is_none() %} selected{% endif %}>Server default ({{ server_timezone }})</option>
+      {% for zone in timezone_choices %}
+      <option value="{{ zone.name }}" data-zone-label="{{ zone.label }}"{% if zone.selected %} selected{% endif %}>{{ zone.label }} · {{ zone.local_time }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Save time zone</button>
+</form>
+<p id="schedule-zone-help">Current UTC time <time id="schedule-utc-time">{{ utc_time }}</time>. Offsets in the list are standard time, and the clocks show local time now. Schedules use {{ schedule_timezone }}. Missed downloads during downtime are skipped. <a href="/runs#schedule-activity">View the last 7 days of schedule activity</a>.</p>
 <form method="post" action="/settings/schedules" class="subscription-add">
   <input type="hidden" name="token" value="{{ token }}">
   <label>Name <input name="name" required maxlength="80"></label>
@@ -148,4 +164,31 @@ subtitles:
 </details>
 {% endfor %}
 </section>
+<script>
+  const timeZoneSelect = document.getElementById("schedule-time-zone");
+  const utcClock = document.getElementById("schedule-utc-time");
+  const zoneClocks = [];
+  for (const option of timeZoneSelect.querySelectorAll("[data-zone-label]")) {
+    try {
+      const format = new Intl.DateTimeFormat("en-GB", {
+        timeZone: option.value, hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+      });
+      zoneClocks.push({ option, format });
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+    }
+  }
+  const utcFormat = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "UTC", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  });
+  function updateScheduleClocks() {
+    const now = new Date();
+    utcClock.textContent = utcFormat.format(now);
+    for (const { option, format } of zoneClocks) {
+      option.textContent = option.dataset.zoneLabel + " · " + format.format(now);
+    }
+  }
+  updateScheduleClocks();
+  setInterval(updateScheduleClocks, 15000);
+</script>
 {% endblock %}

@@ -1,4 +1,53 @@
 services:
+  secret-init:
+    image: ${YTDL_SUB_IMAGE:-ghcr.io/jmbannon/ytdl-sub:ubuntu-latest}
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-ec"]
+    environment:
+      WEB_UID: ${WEB_UID:-1000}
+      WEB_GID: ${WEB_GID:-1000}
+    command:
+      - |
+        [ "$${YTDL_WEB_MANUAL_MASTER_KEY:-0}" != 1 ] || exit 0
+        key=/vault-key/master-key
+        if [ -L "$$key" ] || { [ -e "$$key" ] && [ ! -f "$$key" ]; }; then
+          echo 'The master key path must be a regular file.' >&2
+          exit 1
+        fi
+        if [ ! -f "$$key" ]; then
+          if [ -e /history/secrets.sqlite3 ] || [ -L /history/secrets.sqlite3 ]; then
+            echo 'Encrypted history exists but the master key is missing. Restore the key volume or supply its original key file.' >&2
+            exit 1
+          fi
+          umask 077
+          pending=$$(mktemp /vault-key/.pending.XXXXXX)
+          trap 'rm -f -- "$$pending"' EXIT
+          od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$$pending"
+          if [ "$$(wc -c < "$$pending")" -ne 64 ]; then
+            echo 'Could not generate a complete master key.' >&2
+            exit 1
+          fi
+          chown "$$WEB_UID:$$WEB_GID" "$$pending"
+          chmod 600 "$$pending"
+          sync "$$pending"
+          ln -- "$$pending" "$$key" || [ -f "$$key" ]
+          sync -f /vault-key
+        fi
+        chown "$$WEB_UID:$$WEB_GID" "$$key"
+        chmod 600 "$$key"
+    volumes:
+      - type: volume
+        source: secret-key
+        target: /vault-key
+        volume:
+          nocopy: true
+      - type: bind
+        source: ${WEB_HISTORY_DIR:?Set WEB_HISTORY_DIR}
+        target: /history
+        read_only: true
+        bind:
+          create_host_path: false
+
   web:
     build:
       context: .
@@ -7,12 +56,23 @@ services:
     init: true
     user: "${WEB_UID:-1000}:${WEB_GID:-1000}"
     restart: unless-stopped
+    depends_on:
+      secret-init:
+        condition: service_completed_successfully
     ports:
       - "${WEB_HOST:-127.0.0.1}:${WEB_PORT:-8080}:8080"
     environment:
+      YTDL_WEB_INSECURE_HTTP: ${YTDL_WEB_INSECURE_HTTP:-0}
       TZ: ${WEB_TIMEZONE:-UTC}
+      YTDL_WEB_SECRETS_KEY_FILE: /vault-key/master-key
       YTDL_WEB_YOUTUBE_API_KEY: ${YTDL_WEB_YOUTUBE_API_KEY:-}
     volumes:
+      - type: volume
+        source: secret-key
+        target: /vault-key
+        read_only: true
+        volume:
+          nocopy: true
       - type: bind
         source: ${WEB_WORK_DIR:?Set WEB_WORK_DIR}
         target: /work
@@ -40,3 +100,6 @@ services:
         target: /media
         bind:
           create_host_path: false
+
+volumes:
+  secret-key:
